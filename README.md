@@ -7,6 +7,8 @@ touch-first UI. The packaging approach follows
 pin upstream, build it for Android at build time, and keep this repository small
 enough to rebase when upstream moves.
 
+**Prebuilt test APKs:** [GitHub Releases — v0.2.12-android.1](https://github.com/MarsInsanity/concat-android/releases/tag/v0.2.12-android.1).
+
 > **Upstream status:** the pinned revision is the last upstream commit that
 > contains Concat's complete Slint Android shell. One commit later, upstream
 > removed that shell and made a separate Jetpack Compose app the Android app.
