@@ -1,0 +1,13 @@
+# Upstream Concat snapshot used by this port.
+# b89dd8a is the last commit that still carries the Slint Android shell.
+# Its child e10433de replaced that shell with the separate Compose app.
+UPSTREAM_REPO=https://github.com/jub0t/Concat.git
+UPSTREAM_COMMIT=b89dd8a20d490424bf612748e61d08b77cade4d8
+UPSTREAM_DESCRIBE=v0.2.12-96-gb89dd8a2
+CONCAT_VERSION=0.2.12
+FFMPEG_VERSION=8.1.4
+RUST_TOOLCHAIN=1.93.1
+CARGO_APK_VERSION=0.10.0
+ANDROID_NDK_VERSION=27.2.12479018
+ANDROID_COMPILE_SDK=35
+ANDROID_BUILD_TOOLS=35.0.0

@@ -1,0 +1,11 @@
+# Upstream checkout, native dependency builds, Cargo target and test captures.
+.cache/
+_research/
+dist/
+*.log
+
+# Local editor and operating-system files.
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
