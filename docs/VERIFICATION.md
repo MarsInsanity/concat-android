@@ -6,6 +6,85 @@ under WSL2 on a Windows host, with Android SDK build-tools 35.0.0, NDK
 `google_apis`, x86_64, 1080×2400 at 420 dpi, with KVM acceleration and
 SwiftShader software Vulkan rendering.
 
+## Tablet interaction fixes (v0.2.12-android.3)
+
+This update applies both patches in `patches/` to the pinned upstream commit:
+`0001-tablet-desktop-mode.patch` and
+`0002-android-interaction-fixes.patch`. The patch queue was applied to a clean
+worktree at `b89dd8a20d490424bf612748e61d08b77cade4d8` and the resulting 14
+modified files were compared with the build checkout; there were no
+differences.
+
+### x86_64 emulator run
+
+The x86_64 smoke-enabled APK was installed on the Android 15 Pixel Tablet AVD
+at 2560×1600 and 320 dpi with SwiftShader software Vulkan. No smoke clip was
+present, so the app took its normal launch path. Logcat reported
+`display: tablet desktop shell: true` and `start: done in 829 ms`, with no fatal
+lines.
+
+- **Open Project and Save.** The project `External Open Test` was opened from
+  the shared `Documents/ConcatOpenTest` tree through Android's system folder
+  picker. The editor showed its three imported media items, four tracks and two
+  clips. After a force-stop and cold launch, the recent-projects list still
+  listed the project and tapping it reopened the editor. The synced manifest at
+  `/storage/emulated/0/Documents/ConcatOpenTest/concat.json` contained the
+  project name, media and clips. See
+  [tablet-open-project.png](screenshots/tablet-open-project.png).
+- **Fresh import drag-and-drop.** A new file, `FreshDragTest.mp4`, was pushed to
+  `Download`, imported through the system file picker, and appeared as the
+  fourth media card. Without double-clicking it, a single drag gesture from the
+  card to the timeline placed it at about 25.15 s. The project duration grew
+  from 10:21 to 27:03, and the synced manifest recorded clip `c10` with media
+  `m9` (`FreshDragTest.mp4`). See
+  [tablet-fresh-import-drag.png](screenshots/tablet-fresh-import-drag.png).
+- **Timeline scrolling.** Finger swipes up and down over an empty lane moved
+  the track view down and back up. A finger swipe starting on a clip scrolled
+  the tracks without moving the clip or drawing a selection band. Mouse-wheel
+  `VSCROLL` events at the timeline also scrolled it down and back up. See
+  [tablet-timeline-finger-scroll.png](screenshots/tablet-timeline-finger-scroll.png).
+- **Asset properties.** With a clip selected, a finger swipe in the right-hand
+  properties pane scrolled from the top controls down to Canvas, Blend and
+  Stabilize. Mouse-wheel `VSCROLL` events scrolled the same pane up and down.
+  See
+  [tablet-properties-finger-scroll.png](screenshots/tablet-properties-finger-scroll.png).
+- **Media pane and tabs.** On the x86_64 build carrying the same `PaneScroll`
+  and media-pane changes, touch and wheel input scrolled the overflowing Text &
+  Captions preset list, touch and wheel input scrolled the Stickers pane, and
+  horizontal swipes moved the media tab strip to later tabs. See
+  [tablet-media-text-scroll.png](screenshots/tablet-media-text-scroll.png) and
+  [tablet-media-tabs-swipe.png](screenshots/tablet-media-tabs-swipe.png).
+- **Export smoke.** `scripts/smoke-test.sh --export --wait 360` installed the
+  rebuilt x86_64 smoke APK, imported the upstream fixture, rendered and encoded
+  all 48 frames at 1920×1080/24 fps with `h264_mediacodec`, and exited cleanly
+  after 5.0 s. The exported MP4 was pulled from
+  `Movies/Concat/Untitled project 2.mp4` and is byte-for-byte identical to
+  [verification/exported-smoke.mp4](verification/exported-smoke.mp4), SHA-256
+  `54f665349244c47d8b06f0171e2725db906307265749fc6e75a80a8772f06661`.
+
+### Artifacts
+
+- x86_64 smoke update: `dist/Concat-0.2.12-x86_64-smoke.apk`, 106,062,796
+  bytes, SHA-256
+  `4d3a20a1022a35e7c2fc23e1594361114dc56ae115d3290dd2f40e8364b2895e`.
+  `verify-apk.sh` reports valid v2/v3 signatures with the development
+  certificate, package `app.concat.editor` 0.2.12 (versionCode 16777740),
+  minSdk 26, targetSdk 35 and ABI x86_64.
+- arm64-v8a update: `dist/Concat-0.2.12-arm64-v8a.apk`, 99,029,896 bytes,
+  SHA-256
+  `daf70947ada6f432f070540b4707558f92abb7a4c8dc5f3ee3c9a60aec13ca5f`.
+  `verify-apk.sh` reports valid v2/v3 signatures with the same development
+  certificate, package `app.concat.editor` 0.2.12 (versionCode 16777740),
+  minSdk 26, targetSdk 35 and ABI arm64-v8a. `readelf` reports all four LOAD
+  segments aligned to `0x4000` (16 KB) and ELF build ID
+  `46de43168f82d349889ad375ef7b1e8865e1ec3a`. Both APKs' binary manifests
+  report `screenOrientation = -1` (`unspecified`).
+
+Not exercised on this update: a physical arm64 tablet, a real hardware
+trackpad (wheel input was synthesized with `adb shell input mouse scroll`),
+arbitrary third-party document providers, or a full edited export. The
+emulator uses software rendering.
+
 ## Tablet desktop build (v0.2.12-android.2)
 
 The phone verification below is retained from the initial v0.2.12-android.1

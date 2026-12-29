@@ -1,0 +1,1382 @@
+diff --git a/src/crates/concat-android/java/ConcatFiles.java b/src/crates/concat-android/java/ConcatFiles.java
+index 1f4cd79..ea9db70 100644
+--- a/src/crates/concat-android/java/ConcatFiles.java
++++ b/src/crates/concat-android/java/ConcatFiles.java
+@@ -15,12 +15,14 @@ import android.content.ContentUris;
+ import android.content.ContentValues;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.SharedPreferences;
+ import android.content.pm.ActivityInfo;
+ import android.content.pm.PackageManager;
+ import android.database.Cursor;
+ import android.net.Uri;
+ import android.os.Build;
+ import android.os.Environment;
++import android.provider.DocumentsContract;
+ import android.provider.MediaStore;
+ import android.provider.OpenableColumns;
+ import android.util.Log;
+@@ -34,6 +36,7 @@ import java.io.OutputStream;
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.UUID;
+ 
+ /**
+  * The system's document picker, for an activity that has no Java of its
+@@ -65,7 +68,11 @@ import java.util.List;
+ public class ConcatFiles extends Fragment {
+     private static final int REQUEST_PICK = 0xC0C4;
+     private static final int REQUEST_MICROPHONE = 0xC0C5;
++    private static final int REQUEST_OPEN_PROJECT = 0xC0C6;
++    private static final int REQUEST_SAVE_PROJECT = 0xC0C7;
+     private static final String TAG = "concat-files";
++    private static final String PROJECT_PREFS = "concat.projects";
++    private static final String TREE_PREFIX = "tree:";
+ 
+     /** A tablet is a device whose narrowest width is at least 600 dp. */
+     public static boolean isTablet(Activity activity) {
+@@ -96,6 +103,19 @@ public class ConcatFiles extends Fragment {
+      */
+     private static volatile ConcatFiles current;
+ 
++    /** Which tree operation this fragment was made for. */
++    private int treeRequest;
++    /** The locally saved project a save-picker answer belongs to. */
++    private String localProject;
++    /** Whether a failed answer should be put on screen by the caller. */
++    private boolean announceSync;
++    /** Rust's handle for this save request, echoed back with its answer. */
++    private int syncToken;
++    /** The persistable grant flags the activity result carried. */
++    private int treeFlags;
++    /** Serialises manifest writes so two autosaves cannot interleave. */
++    private static final Object PROJECT_WRITE_LOCK = new Object();
++
+     /**
+      * Where a finished export goes, under the phone's storage: Movies/Concat.
+      * Null before Android 10, which has no media store an app can write
+@@ -796,6 +816,475 @@ public class ConcatFiles extends Fragment {
+     /** Registered from Rust: the picked files' paths, or none. */
+     public static native void filesPicked(String[] paths);
+ 
++    /** Registered from Rust: the local copy of an opened project folder, or null. */
++    public static native void folderPicked(String path);
++
++    /**
++     * Registered from Rust: a project save mirror finished. 1 means
++     * written, with the message to show; -1 is a failure with its reason;
++     * 0 is a dismissed folder picker and is not reported to the window.
++     */
++    public static native void projectsSynced(int token, int status, String message);
++
++    /**
++     * Opens the system's tree picker for an existing project. The chosen
++     * folder is copied into the app's own storage so the engine can read
++     * and watch ordinary files, then its path is sent back through
++     * {@link #folderPicked}. The grant and the working copy are bound, so
++     * later saves and autosaves are mirrored back to the same folder.
++     */
++    public static void openProject(final Activity activity) {
++        showTree(activity, REQUEST_OPEN_PROJECT, null, true, 0);
++    }
++
++    /**
++     * Mirrors a locally saved project into a folder the person can reach.
++     * A project already bound to a folder is mirrored on a worker thread.
++     * The first explicit Save asks for a folder; a silent autosave without
++     * one does nothing, and never interrupts the person with a picker.
++     */
++    public static void syncProject(
++            final Activity activity, final String localPath, final boolean announce, final int token) {
++        if (activity == null || localPath == null || localPath.isEmpty()) {
++            reportSync(token, -1, "There is no activity to save the project with");
++            return;
++        }
++        final File localDir = new File(localPath);
++        final String canonical;
++        try {
++            canonical = localDir.getCanonicalPath();
++        } catch (IOException error) {
++            reportSync(token, -1, "Could not read the project folder: " + reason(error));
++            return;
++        }
++        SharedPreferences prefs = activity.getSharedPreferences(PROJECT_PREFS, Context.MODE_PRIVATE);
++        String bound = prefs.getString(TREE_PREFIX + canonical, null);
++        if (bound == null || bound.isEmpty()) {
++            if (announce) {
++                showTree(activity, REQUEST_SAVE_PROJECT, canonical, true, token);
++            }
++            return;
++        }
++        final Uri tree = Uri.parse(bound);
++        new Thread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    String message;
++                    synchronized (PROJECT_WRITE_LOCK) {
++                        message = writeProjectToTree(activity, new File(canonical), tree);
++                    }
++                    reportSync(token, 1, message);
++                } catch (Exception error) {
++                    Log.w(TAG, "project: could not save to the chosen folder: " + error, error);
++                    reportSync(token, -1, reason(error));
++                }
++            }
++        }, TAG).start();
++    }
++
++    /** Adds a fresh fragment and opens the system's folder picker. */
++    private static void showTree(
++            final Activity activity, final int request, final String localPath, final boolean announce,
++            final int token) {
++        if (activity == null) {
++            return;
++        }
++        activity.runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                FragmentManager manager = activity.getFragmentManager();
++                Fragment previous = manager.findFragmentByTag(TAG);
++                if (previous != null) {
++                    manager.beginTransaction().remove(previous).commitAllowingStateLoss();
++                    manager.executePendingTransactions();
++                }
++                ConcatFiles fragment = new ConcatFiles();
++                fragment.treeRequest = request;
++                fragment.localProject = localPath;
++                fragment.announceSync = announce;
++                fragment.syncToken = token;
++                current = fragment;
++                manager.beginTransaction()
++                        .add(fragment, TAG)
++                        .commitAllowingStateLoss();
++                manager.executePendingTransactions();
++
++                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
++                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
++                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
++                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
++                try {
++                    fragment.startActivityForResult(intent, request);
++                } catch (Exception error) {
++                    fragment.doneTree(null, "The folder picker could not be opened: " + reason(error));
++                }
++            }
++        });
++    }
++
++    /** The tree picker's answer. A cancelled picker is not an error. */
++    private void doneTree(final Uri tree, final String failure) {
++        final Activity activity = getActivity();
++        try {
++            getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
++        } catch (Exception ignored) {
++        }
++        if (tree == null) {
++            if (failure != null) {
++                if (treeRequest == REQUEST_SAVE_PROJECT) {
++                    answerSync(-1, failure);
++                } else {
++                    toast(activity, failure);
++                    answerFolder(null);
++                }
++            } else if (treeRequest == REQUEST_SAVE_PROJECT) {
++                answerSync(0, "");
++            } else {
++                answerFolder(null);
++            }
++            return;
++        }
++        if (activity == null) {
++            if (treeRequest == REQUEST_SAVE_PROJECT) {
++                answerSync(-1, "The app has no activity to read the chosen folder");
++            } else {
++                answerFolder(null);
++            }
++            return;
++        }
++        new Thread(new Runnable() {
++            @Override
++            public void run() {
++                try {
++                    takeTreeGrant(activity, tree, treeFlags);
++                    if (treeRequest == REQUEST_OPEN_PROJECT) {
++                        File root = openedRoot(activity, tree);
++                        if (!root.isDirectory() || manifestIn(root) == null) {
++                            if (root.exists()) {
++                                deleteTree(root);
++                            }
++                            if (!root.mkdirs()) {
++                                throw new IOException("Could not make room for the opened project");
++                            }
++                            copyTree(activity, tree, root);
++                        }
++                        projectPrefs(activity).edit()
++                                .putString(TREE_PREFIX + root.getCanonicalPath(), tree.toString())
++                                .apply();
++                        answerFolder(root.getAbsolutePath());
++                    } else {
++                        String message = saveIntoTree(activity, new File(localProject), tree);
++                        answerSync(1, message);
++                    }
++                } catch (Exception error) {
++                    Log.w(TAG, "project: the folder picker failed: " + error, error);
++                    if (treeRequest == REQUEST_OPEN_PROJECT) {
++                        toast(activity, "Could not open that folder: " + reason(error));
++                        answerFolder(null);
++                    } else {
++                        answerSync(-1, reason(error));
++                    }
++                }
++            }
++        }, TAG).start();
++    }
++
++    /** Saves into a newly chosen folder and binds it, or forgets it on failure. */
++    private static String saveIntoTree(Activity activity, File localDir, Uri tree) throws IOException {
++        String canonical = localDir.getCanonicalPath();
++        String key = TREE_PREFIX + canonical;
++        projectPrefs(activity).edit().putString(key, tree.toString()).apply();
++        try {
++            synchronized (PROJECT_WRITE_LOCK) {
++                return writeProjectToTree(activity, localDir, tree);
++            }
++        } catch (IOException | RuntimeException error) {
++            projectPrefs(activity).edit().remove(key).apply();
++            throw error;
++        }
++    }
++
++    /** Keeps the folder grant across restarts. */
++    private static void takeTreeGrant(Activity activity, Uri tree, int flags) throws IOException {
++        int take = flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
++        if (take != (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
++            throw new IOException("The chosen folder did not grant read and write access");
++        }
++        try {
++            activity.getContentResolver().takePersistableUriPermission(tree, take);
++        } catch (SecurityException error) {
++            throw new IOException("The folder grant could not be kept: " + reason(error));
++        }
++    }
++
++    private static SharedPreferences projectPrefs(Activity activity) {
++        return activity.getSharedPreferences(PROJECT_PREFS, Context.MODE_PRIVATE);
++    }
++
++    /** Where one SAF tree's readable working copy lives. */
++    private static File openedRoot(Activity activity, Uri tree) {
++        String id = UUID.nameUUIDFromBytes(tree.toString().getBytes(StandardCharsets.UTF_8)).toString();
++        return new File(new File(activity.getFilesDir(), "Opened"), id);
++    }
++
++    private static File manifestIn(File root) {
++        File current = new File(root, "concat.json");
++        return current.isFile() ? current : (new File(root, "wolfcut.json").isFile()
++                ? new File(root, "wolfcut.json") : null);
++    }
++
++    /** Writes the manifest the engine just saved into the bound tree. */
++    private static String writeProjectToTree(Activity activity, File localDir, Uri tree) throws IOException {
++        File manifest = manifestIn(localDir);
++        if (manifest == null) {
++            throw new IOException("The project file was not written");
++        }
++        ContentResolver resolver = activity.getContentResolver();
++        Uri parent = DocumentsContract.buildDocumentUriUsingTree(
++                tree, DocumentsContract.getTreeDocumentId(tree));
++        Uri target = findChild(resolver, tree, manifest.getName(), false);
++        if (target == null) {
++            target = DocumentsContract.createDocument(resolver, parent, "application/json", manifest.getName());
++        }
++        if (target == null) {
++            throw new IOException("The chosen folder refused " + manifest.getName());
++        }
++        InputStream in = null;
++        OutputStream out = null;
++        try {
++            in = new FileInputStream(manifest);
++            out = resolver.openOutputStream(target, "wt");
++            if (out == null) {
++                throw new IOException("The chosen folder would not open " + manifest.getName() + " for writing");
++            }
++            byte[] buffer = new byte[1 << 16];
++            int read;
++            while ((read = in.read(buffer)) > 0) {
++                out.write(buffer, 0, read);
++            }
++            out.flush();
++        } finally {
++            try {
++                if (in != null) in.close();
++            } catch (IOException ignored) {
++            }
++            try {
++                if (out != null) out.close();
++            } catch (IOException ignored) {
++            }
++        }
++        String label = documentName(resolver, parent);
++        if (label == null || label.isEmpty()) {
++            label = "the chosen folder";
++        }
++        return "Saved to " + label;
++    }
++
++    /**
++     * A direct child of the tree's root with this name. Throws rather than
++     * answering null when the provider cannot be queried, because creating
++     * a second manifest beside an unseen one would be worse than failing.
++     */
++    private static Uri findChild(ContentResolver resolver, Uri tree, String name, boolean directory)
++            throws IOException {
++        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
++                tree, DocumentsContract.getTreeDocumentId(tree));
++        String[] projection = {
++            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
++            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
++            DocumentsContract.Document.COLUMN_MIME_TYPE,
++        };
++        Cursor cursor = null;
++        try {
++            cursor = resolver.query(children, projection, null, null, null);
++            if (cursor == null) {
++                throw new IOException("The chosen folder could not be listed");
++            }
++            while (cursor.moveToNext()) {
++                String id = cursor.getString(0);
++                String shown = cursor.getString(1);
++                String mime = cursor.getString(2);
++                boolean isDirectory = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
++                if (id != null && name.equals(shown) && isDirectory == directory) {
++                    return DocumentsContract.buildDocumentUriUsingTree(tree, id);
++                }
++            }
++            return null;
++        } catch (IOException error) {
++            throw error;
++        } catch (RuntimeException error) {
++            throw new IOException("The chosen folder could not be listed: " + reason(error));
++        } finally {
++            if (cursor != null) {
++                try {
++                    cursor.close();
++                } catch (RuntimeException ignored) {
++                }
++            }
++        }
++    }
++
++    private static String documentName(ContentResolver resolver, Uri document) {
++        Cursor cursor = null;
++        try {
++            cursor = resolver.query(document,
++                    new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME},
++                    null, null, null);
++            if (cursor != null && cursor.moveToFirst()) {
++                return cursor.getString(0);
++            }
++        } catch (RuntimeException ignored) {
++        } finally {
++            if (cursor != null) {
++                try {
++                    cursor.close();
++                } catch (RuntimeException ignored) {
++                }
++            }
++        }
++        return null;
++    }
++
++    /** Copies a project tree out of the system's provider into app storage. */
++    private static void copyTree(Activity activity, Uri tree, File root) throws IOException {
++        ContentResolver resolver = activity.getContentResolver();
++        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
++                tree, DocumentsContract.getTreeDocumentId(tree));
++        copyChildren(resolver, tree, children, root, 0);
++    }
++
++    private static void copyChildren(
++            ContentResolver resolver, Uri tree, Uri childrenUri, File dir, int depth) throws IOException {
++        if (depth > 32) {
++            throw new IOException("The chosen folder is nested too deeply");
++        }
++        String[] projection = {
++            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
++            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
++            DocumentsContract.Document.COLUMN_MIME_TYPE,
++        };
++        Cursor cursor = null;
++        try {
++            cursor = resolver.query(childrenUri, projection, null, null, null);
++            if (cursor == null) {
++                throw new IOException("The chosen folder could not be listed");
++            }
++            while (cursor.moveToNext()) {
++                String id = cursor.getString(0);
++                String name = cursor.getString(1);
++                String mime = cursor.getString(2);
++                if (id == null) {
++                    continue;
++                }
++                if (name == null || name.isEmpty()) {
++                    name = "untitled";
++                }
++                name = name.replace('/', '_').replace('\\', '_');
++                if (name.equals(".") || name.equals("..") || name.equals("concat.lock")
++                        || name.equals("concat.opened.json")) {
++                    continue;
++                }
++                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
++                    if (name.equals("cache")) {
++                        continue;
++                    }
++                    File child = new File(dir, name);
++                    if (!child.isDirectory() && !child.mkdirs()) {
++                        throw new IOException("Could not make a folder for " + name);
++                    }
++                    copyChildren(resolver, tree,
++                            DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), child, depth + 1);
++                } else {
++                    File out = new File(dir, name);
++                    InputStream in = null;
++                    OutputStream stream = null;
++                    try {
++                        in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id));
++                        if (in == null) {
++                            throw new IOException("Could not read " + name + " from the chosen folder");
++                        }
++                        stream = new FileOutputStream(out);
++                        byte[] buffer = new byte[1 << 16];
++                        int read;
++                        while ((read = in.read(buffer)) > 0) {
++                            stream.write(buffer, 0, read);
++                        }
++                    } finally {
++                        try {
++                            if (in != null) in.close();
++                        } catch (IOException ignored) {
++                        }
++                        try {
++                            if (stream != null) stream.close();
++                        } catch (IOException ignored) {
++                        }
++                    }
++                }
++            }
++        } catch (IOException error) {
++            throw error;
++        } catch (RuntimeException error) {
++            throw new IOException("Could not read the chosen folder: " + reason(error));
++        } finally {
++            if (cursor != null) {
++                try {
++                    cursor.close();
++                } catch (RuntimeException ignored) {
++                }
++            }
++        }
++    }
++
++    private static void deleteTree(File file) {
++        File[] children = file.listFiles();
++        if (children != null) {
++            for (File child : children) {
++                deleteTree(child);
++            }
++        }
++        file.delete();
++    }
++
++    private static String reason(Exception error) {
++        String text = error.getMessage();
++        return text == null || text.isEmpty() ? error.toString() : text;
++    }
++
++    private static void toast(final Activity activity, final String text) {
++        if (activity == null) {
++            return;
++        }
++        activity.runOnUiThread(new Runnable() {
++            @Override
++            public void run() {
++                android.widget.Toast.makeText(
++                        activity.getApplicationContext(), text, android.widget.Toast.LENGTH_LONG).show();
++            }
++        });
++    }
++
++    private void answerFolder(String path) {
++        if (current == this) {
++            folderPicked(path);
++        }
++    }
++
++    private void answerSync(int status, String message) {
++        if (current == this) {
++            projectsSynced(syncToken, status, message);
++        }
++    }
++
++    /**
++     * Reports a save mirror to Rust. The token is what pairs an answer with
++     * its save; an old worker finishing after a newer request is ignored
++     * on that side rather than answering the wrong save.
++     */
++    private static void reportSync(int token, int status, String message) {
++        projectsSynced(token, status, message);
++    }
++
+     /**
+      * Shows the picker, offering the MIME types in {@code types} - comma
+      * separated, "video/*,audio/*" - or every file when it is empty. From
+@@ -838,6 +1327,12 @@ public class ConcatFiles extends Fragment {
+ 
+     @Override
+     public void onActivityResult(int request, int result, Intent data) {
++        if (request == REQUEST_OPEN_PROJECT || request == REQUEST_SAVE_PROJECT) {
++            treeFlags = data != null ? data.getFlags() : 0;
++            Uri tree = result == Activity.RESULT_OK && data != null ? data.getData() : null;
++            doneTree(tree, null);
++            return;
++        }
+         if (request != REQUEST_PICK) {
+             return;
+         }
+diff --git a/src/crates/concat-android/src/lib.rs b/src/crates/concat-android/src/lib.rs
+index cd54504..7159143 100644
+--- a/src/crates/concat-android/src/lib.rs
++++ b/src/crates/concat-android/src/lib.rs
+@@ -190,7 +190,25 @@ mod java {
+             )
+         };
+         // SAFETY: as above.
+-        unsafe { env.register_native_methods(&class, &[method]) }?;
++        let folder_method = unsafe {
++            jni::NativeMethod::from_raw_parts(
++                jni_str!("folderPicked"),
++                jni_str!("(Ljava/lang/String;)V"),
++                super::folders::folder_picked as *mut c_void,
++            )
++        };
++        // SAFETY: as above.
++        let sync_method = unsafe {
++            jni::NativeMethod::from_raw_parts(
++                jni_str!("projectsSynced"),
++                jni_str!("(IILjava/lang/String;)V"),
++                super::projects::projects_synced as *mut c_void,
++            )
++        };
++        // SAFETY: as above.
++        unsafe {
++            env.register_native_methods(&class, &[method, folder_method, sync_method])
++        }?;
+         env.new_global_ref(class)
+     }
+ }
+@@ -321,6 +339,188 @@ mod picker {
+     }
+ }
+ 
++/// Choosing a project folder to open through Android's system picker.
++///
++/// The Java side copies the chosen tree into app storage before answering,
++/// because the engine's decoders and project loader read ordinary files by
++/// path, not content URIs. Only one folder choice is in flight at a time;
++/// a newer one tells the older callback there is nothing to open.
++#[cfg(target_os = "android")]
++mod folders {
++    use std::path::PathBuf;
++    use std::sync::Mutex;
++
++    use jni::objects::JString;
++    use jni::{JavaVM, jni_sig, jni_str, sys};
++    use slint::android::AndroidApp;
++
++    type Picked = Box<dyn FnOnce(Option<PathBuf>) + Send>;
++
++    static PENDING: Mutex<Option<Picked>> = Mutex::new(None);
++
++    pub fn install(app: &AndroidApp) {
++        let app = app.clone();
++        concat::install_folder_picker(Box::new(move |_title, _start, on_picked| {
++            let previous = PENDING
++                .lock()
++                .map(|mut slot| slot.replace(on_picked))
++                .ok()
++                .flatten();
++            if let Some(previous) = previous {
++                previous(None);
++            }
++            let asked = super::java::with_class(&app, |env, activity, class| {
++                env.call_static_method(
++                    class,
++                    jni_str!("openProject"),
++                    jni_sig!("(Landroid/app/Activity;)V"),
++                    &[activity.into()],
++                )?;
++                Ok(())
++            });
++            if let Err(error) = asked {
++                log::error!("open: showing the folder picker failed: {error}; nothing was opened");
++                if let Some(pending) = PENDING.lock().ok().and_then(|mut slot| slot.take()) {
++                    pending(None);
++                }
++            }
++        }));
++    }
++
++    /// `ConcatFiles.folderPicked`, from the Java worker that copied the tree.
++    pub(super) unsafe extern "system" fn folder_picked(
++        _env: *mut sys::JNIEnv,
++        _class: sys::jclass,
++        path: sys::jstring,
++    ) {
++        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            let read = JavaVM::singleton().and_then(|vm| {
++                vm.attach_current_thread(|env| {
++                    if path.is_null() {
++                        return Ok::<_, jni::errors::Error>(None);
++                    }
++                    // SAFETY: `path` is the argument Java handed this frame.
++                    let path = unsafe { JString::from_raw(env, path) };
++                    Ok(Some(PathBuf::from(path.mutf8_chars(env)?.to_string())))
++                })
++            });
++            let path = match read {
++                Ok(path) => path,
++                Err(error) => {
++                    log::error!("open: reading the picked folder failed: {error}");
++                    None
++                }
++            };
++            if let Some(pending) = PENDING.lock().ok().and_then(|mut slot| slot.take()) {
++                pending(path);
++            }
++        }));
++        if answered.is_err() {
++            log::error!("open: the picked-folder callback panicked");
++        }
++    }
++}
++
++/// Keeping saved projects in a folder the person can reach.
++///
++/// Local saves still go to the same fast app-storage working copy. After
++/// each successful save Android mirrors `concat.json` into the SAF tree the
++/// project is bound to (asking for one on the first explicit Save). The
++/// answers are paired with their request by a token, so a slow autosave
++/// finishing after a newer Save is never mistaken for that newer answer.
++#[cfg(target_os = "android")]
++mod projects {
++    use std::sync::atomic::{AtomicI32, Ordering};
++    use std::sync::Mutex;
++
++    use jni::objects::JString;
++    use jni::{JavaVM, jni_sig, jni_str, sys};
++    use slint::android::AndroidApp;
++
++    type Done = Box<dyn FnOnce(Result<String, String>) + Send>;
++
++    static PENDING: Mutex<Vec<(i32, Done)>> = Mutex::new(Vec::new());
++    static NEXT: AtomicI32 = AtomicI32::new(1);
++
++    fn take(token: i32) -> Option<Done> {
++        let mut pending = PENDING.lock().ok()?;
++        let position = pending.iter().position(|(id, _)| *id == token)?;
++        Some(pending.swap_remove(position).1)
++    }
++
++    pub fn install(app: &AndroidApp) {
++        let app = app.clone();
++        concat::install_project_sync(Box::new(move |path, announce, on_done| {
++            let token = NEXT.fetch_add(1, Ordering::Relaxed);
++            if let Ok(mut pending) = PENDING.lock() {
++                pending.push((token, on_done));
++            }
++            let path = path.to_string_lossy().into_owned();
++            let asked = super::java::with_class(&app, |env, activity, class| {
++                let path = env.new_string(&path)?;
++                env.call_static_method(
++                    class,
++                    jni_str!("syncProject"),
++                    jni_sig!("(Landroid/app/Activity;Ljava/lang/String;ZI)V"),
++                    &[activity.into(), (&path).into(), announce.into(), token.into()],
++                )?;
++                Ok(())
++            });
++            if let Err(error) = asked {
++                log::error!("project: could not start mirroring the save: {error}");
++                if let Some(done) = take(token) {
++                    done(Err(format!(
++                        "the system's folder picker could not be started: {error}"
++                    )));
++                }
++            }
++        }));
++    }
++
++    /// `ConcatFiles.projectsSynced`: `token`, then 1 written, -1 failed,
++    /// 0 cancelled, then the place written or the reason.
++    pub(super) unsafe extern "system" fn projects_synced(
++        _env: *mut sys::JNIEnv,
++        _class: sys::jclass,
++        token: sys::jint,
++        status: sys::jint,
++        message: sys::jstring,
++    ) {
++        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            let read = JavaVM::singleton().and_then(|vm| {
++                vm.attach_current_thread(|env| {
++                    if message.is_null() {
++                        return Ok::<_, jni::errors::Error>(String::new());
++                    }
++                    // SAFETY: `message` is the argument Java handed this frame.
++                    let message = unsafe { JString::from_raw(env, message) };
++                    Ok(message.mutf8_chars(env)?.to_string())
++                })
++            });
++            let message = read.unwrap_or_else(|error| {
++                log::error!("project: reading the save answer failed: {error}");
++                String::new()
++            });
++            let Some(done) = take(token) else {
++                return;
++            };
++            match status {
++                1 => done(Ok(message)),
++                -1 => done(Err(if message.is_empty() {
++                    "the chosen folder could not be written".into()
++                } else {
++                    message
++                })),
++                // A dismissed picker is not an error; local save stands.
++                _ => {}
++            }
++        }));
++        if answered.is_err() {
++            log::error!("project: the project-save callback panicked");
++        }
++    }
++}
++
+ /// Where a finished export goes.
+ ///
+ /// The export writes into the app's own folder, which on a phone nothing
+@@ -719,6 +919,8 @@ fn android_main(app: slint::android::AndroidApp) {
+     }
+     // After the backend, which seeds the JavaVM the Java is reached by.
+     picker::install(&app);
++    folders::install(&app);
++    projects::install(&app);
+     publisher::install(&app);
+     microphone::install(&app);
+     links::install(&app);
+diff --git a/src/crates/concat/src/host.rs b/src/crates/concat/src/host.rs
+index e51c8cc..adf116a 100644
+--- a/src/crates/concat/src/host.rs
++++ b/src/crates/concat/src/host.rs
+@@ -693,6 +693,29 @@ pub fn pick_files_then(
+     }
+ }
+ 
++/// [`pick_files_then`] for a whole folder. Android's system tree picker
++/// answers after the activity resumes, so the callback runs through
++/// [`on_ui`] there; desktops ask their blocking dialog off the studio
++/// borrow. A dismissed picker calls nothing, and `then` receives a folder
++/// path the engine can read.
++pub fn pick_folder_then(
++    title: String,
++    start: String,
++    then: impl FnOnce(&mut Studio, &App, &Models, std::path::PathBuf) + Send + 'static,
++) {
++    if cfg!(target_os = "android") {
++        let _ = slint::invoke_from_event_loop(move || {
++            crate::platform::pick_folder_async(&title, &start, move |folder| {
++                if let Some(folder) = folder {
++                    on_ui(move |studio, app, models| then(studio, app, models, folder));
++                }
++            });
++        });
++    } else {
++        after_dialog(move || crate::platform::pick_folder(&title, &start), then);
++    }
++}
++
+ fn on_ui_gated(epoch: Option<u64>, body: impl FnOnce(&mut Studio, &App, &Models) + Send + 'static) {
+     let _ = slint::invoke_from_event_loop(move || {
+         Shell::with(|shell, app| {
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+index 84fd4ce..36ff77f 100644
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -60,7 +60,10 @@ pub use platform::{
+     ExportPublisher, FilePicker, PickKinds, install_export_publisher, install_file_picker,
+ };
+ #[cfg(target_os = "android")]
+-pub use platform::{LinkOpener, install_link_opener};
++pub use platform::{
++    FolderPicker, LinkOpener, ProjectSync, install_folder_picker, install_link_opener,
++    install_project_sync,
++};
+ #[cfg(target_os = "android")]
+ pub use platform::{LogSharer, install_log_sharer, log_file_name, note_last_exit};
+ #[cfg(target_os = "android")]
+diff --git a/src/crates/concat/src/panes/export.rs b/src/crates/concat/src/panes/export.rs
+index 0b24d1e..2d1e74b 100644
+--- a/src/crates/concat/src/panes/export.rs
++++ b/src/crates/concat/src/panes/export.rs
+@@ -173,8 +173,9 @@ impl ExportPane {
+             ExportMsg::Browse => {
+                 let title = i18n::t("export.exportTo");
+                 let current = self.folder.clone();
+-                crate::host::after_dialog(
+-                    move || platform::pick_folder(&title, &current),
++                crate::host::pick_folder_then(
++                    title,
++                    current,
+                     |studio, _, _, folder| {
+                         studio.handle(Msg::Export(ExportMsg::FolderChosen(
+                             folder.to_string_lossy().into_owned(),
+diff --git a/src/crates/concat/src/panes/relink.rs b/src/crates/concat/src/panes/relink.rs
+index 12c3dfb..e8cb85f 100644
+--- a/src/crates/concat/src/panes/relink.rs
++++ b/src/crates/concat/src/panes/relink.rs
+@@ -12,7 +12,6 @@ use concat_project::model::{MediaKind, MissingMedia};
+ use slint::VecModel;
+ 
+ use crate::i18n::{t, tf};
+-use crate::platform;
+ use crate::studio::Studio;
+ use crate::ui::{MissingMediaItem, RelinkData};
+ 
+@@ -63,8 +62,9 @@ impl RelinkPane {
+             // message of its own; see `host::after_dialog`.
+             RelinkMsg::RelinkAll => {
+                 let title = t("relink.selectFolderContainingMedia");
+-                crate::host::after_dialog(
+-                    move || platform::pick_folder(&title, ""),
++                crate::host::pick_folder_then(
++                    title,
++                    String::new(),
+                     |studio, _, _, folder| {
+                         studio.handle(crate::panes::Msg::Relink(RelinkMsg::RelinkIn(folder)));
+                     },
+diff --git a/src/crates/concat/src/panes/start.rs b/src/crates/concat/src/panes/start.rs
+index dbfe951..7c6135e 100644
+--- a/src/crates/concat/src/panes/start.rs
++++ b/src/crates/concat/src/panes/start.rs
+@@ -301,12 +301,13 @@ impl StartPane {
+             StartMsg::CanvasChanged(canvas) => self.canvas = canvas,
+             StartMsg::DismissError => self.error.clear(),
+             // The picker runs with the studio unborrowed and answers as a
+-            // message of its own; see `host::after_dialog`.
++            // message of its own; see `host::pick_folder_then`.
+             StartMsg::Browse => {
+                 let title = t("start.whereShouldProjectFolder");
+                 let current = self.location.clone();
+-                crate::host::after_dialog(
+-                    move || platform::pick_folder(&title, &current),
++                crate::host::pick_folder_then(
++                    title,
++                    current,
+                     |studio, _, _, folder| {
+                         studio.handle(crate::panes::Msg::Start(StartMsg::FolderChosen(
+                             folder.to_string_lossy().into_owned(),
+@@ -323,8 +324,9 @@ impl StartPane {
+                 let drafts = concat_host::capcut::drafts_folder()
+                     .map(|folder| folder.to_string_lossy().into_owned())
+                     .unwrap_or_default();
+-                crate::host::after_dialog(
+-                    move || platform::pick_folder(&title, &drafts),
++                crate::host::pick_folder_then(
++                    title,
++                    drafts,
+                     |studio, _, _, folder| {
+                         studio.handle(crate::panes::Msg::Start(StartMsg::OpenChosen(folder)));
+                     },
+@@ -478,12 +480,13 @@ impl StartPane {
+     ///
+     /// The picker runs with the studio unborrowed, as Browse's does, and
+     /// the folder comes back as [`StartMsg::OpenChosen`]; see
+-    /// `host::after_dialog`.
++    /// `host::pick_folder_then`.
+     fn open(&self) {
+         let title = t("start.openAProject");
+         let current = self.location.clone();
+-        crate::host::after_dialog(
+-            move || platform::pick_folder(&title, &current),
++        crate::host::pick_folder_then(
++            title,
++            current,
+             |studio, _, _, folder| {
+                 studio.handle(crate::panes::Msg::Start(StartMsg::OpenChosen(folder)));
+             },
+diff --git a/src/crates/concat/src/platform.rs b/src/crates/concat/src/platform.rs
+index abe5317..0e20900 100644
+--- a/src/crates/concat/src/platform.rs
++++ b/src/crates/concat/src/platform.rs
+@@ -908,6 +908,93 @@ pub fn install_file_picker(picker: FilePicker) {
+     let _ = FILE_PICKER.set(picker);
+ }
+ 
++/// What Android uses to choose a project folder. Unlike a desktop dialog
++/// this returns through the activity, so the answer comes back later, on
++/// whichever thread the system delivered it. Installed by the Android
++/// shell; see [`pick_folder_async`].
++#[cfg(target_os = "android")]
++pub type FolderPicker =
++    Box<dyn Fn(&str, &str, Box<dyn FnOnce(Option<PathBuf>) + Send>) + Send + Sync>;
++
++#[cfg(target_os = "android")]
++static FOLDER_PICKER: std::sync::OnceLock<FolderPicker> = std::sync::OnceLock::new();
++
++/// Installs how Android asks for a project folder. Once; a second call is
++/// ignored.
++#[cfg(target_os = "android")]
++pub fn install_folder_picker(picker: FolderPicker) {
++    let _ = FOLDER_PICKER.set(picker);
++}
++
++/// [`pick_folder`] for a platform whose answer arrives later. The callback
++/// is not called when the choice is dismissed. On Android this is the
++/// system's folder picker; on every other platform the blocking dialog is
++/// simply asked now.
++pub fn pick_folder_async(
++    title: &str,
++    start: &str,
++    on_picked: impl FnOnce(Option<PathBuf>) + Send + 'static,
++) {
++    #[cfg(target_os = "android")]
++    {
++        if let Some(picker) = FOLDER_PICKER.get() {
++            picker(title, start, Box::new(on_picked));
++        } else {
++            log::warn!("open: no folder picker is installed; nothing was chosen");
++        }
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        if let Some(path) = pick_folder(title, start) {
++            on_picked(Some(path));
++        }
++    }
++}
++
++/// Keeps a saved project in a folder the person can see and open again.
++///
++/// Concat's project format is a folder with `concat.json` in it. On a
++/// tablet the working copy lives in the app's own storage, where neither
++/// Files nor a file picker can reach it, so after every successful local
++/// save the Android shell mirrors that manifest into a SAF tree. The first
++/// explicit Save asks for a folder; an autosave only writes when a folder
++/// is already bound. `announce` is true for an explicit Save, whose
++/// callback may put a question or a message on screen; a silent callback
++/// is only told about failures.
++#[cfg(target_os = "android")]
++pub type ProjectSync = Box<
++    dyn Fn(&std::path::Path, bool, Box<dyn FnOnce(Result<String, String>) + Send>) + Send + Sync,
++>;
++
++#[cfg(target_os = "android")]
++static PROJECT_SYNC: std::sync::OnceLock<ProjectSync> = std::sync::OnceLock::new();
++
++/// Installs Android's project-folder mirror. Once; a second call is
++/// ignored.
++#[cfg(target_os = "android")]
++pub fn install_project_sync(sync: ProjectSync) {
++    let _ = PROJECT_SYNC.set(sync);
++}
++
++/// Hands a locally written project to Android's SAF mirror. Returns false
++/// when no mirror is installed (desktop, tests, or a build without the
++/// Android shell), in which case the local save is the whole save.
++pub fn sync_saved_project(
++    path: &std::path::Path,
++    announce: bool,
++    on_done: impl FnOnce(Result<String, String>) + Send + 'static,
++) -> bool {
++    #[cfg(target_os = "android")]
++    {
++        if let Some(sync) = PROJECT_SYNC.get() {
++            sync(path, announce, Box::new(on_done));
++            return true;
++        }
++    }
++    let _ = (path, announce, on_done);
++    false
++}
++
+ /// What a phone does with a finished export: moves the file to where the
+ /// phone's own gallery and file manager show it, and says where. The
+ /// export itself writes into the app's own folder, which on a phone
+diff --git a/src/crates/concat/src/studio/edit.rs b/src/crates/concat/src/studio/edit.rs
+index 06cbe9f..51e2d71 100644
+--- a/src/crates/concat/src/studio/edit.rs
++++ b/src/crates/concat/src/studio/edit.rs
+@@ -551,6 +551,8 @@ impl Studio {
+         let ticket = projects::ticket();
+         self.dirty = false;
+         let name = self.project_name.clone();
++        // Kept for Android's folder mirror: `path` moves onto the save lane.
++        let mirror_path = path.clone();
+         let began = std::time::Instant::now();
+         crate::host::spawn_save(
+             path.clone(),
+@@ -558,16 +560,92 @@ impl Studio {
+             move || projects::save_ordered(&path, &document, ticket),
+             move |studio, _, _, result, announce| match result {
+                 Ok(_) if announce => {
+-                    log::info!(
+-                        "project: saved {name} in {}",
+-                        concat_log::span(began.elapsed())
+-                    );
+-                    studio.notify(&t("studio.projectSaved"), false);
++                    let mut mirrored = false;
++                    #[cfg(target_os = "android")]
++                    {
++                        let report_name = name.clone();
++                        mirrored = crate::platform::sync_saved_project(
++                            std::path::Path::new(&mirror_path),
++                            true,
++                            move |result| {
++                                crate::host::on_ui(move |studio, _, _| match result {
++                                    Ok(where_saved) if announce => {
++                                        log::info!(
++                                            "project: saved {report_name} to {where_saved}"
++                                        );
++                                        studio.notify(&where_saved, false);
++                                    }
++                                    Ok(where_saved) => {
++                                        log::debug!(
++                                            "project: autosaved {report_name} to {where_saved}"
++                                        );
++                                    }
++                                    Err(error) if announce => {
++                                        log::error!(
++                                            "project: saving {report_name} to the chosen folder failed: {error}"
++                                        );
++                                        studio.dirty = true;
++                                        studio.notify(
++                                            &tf("studio.couldNotSave", &[&error]),
++                                            true,
++                                        );
++                                    }
++                                    Err(error) => {
++                                        log::warn!(
++                                            "project: mirroring autosaved {report_name} failed: {error}"
++                                        );
++                                        studio.dirty = true;
++                                        studio.notify(
++                                            &tf("studio.couldNotSave", &[&error]),
++                                            true,
++                                        );
++                                    }
++                                });
++                            },
++                        );
++                    }
++                    if !mirrored {
++                        log::info!(
++                            "project: saved {name} in {}",
++                            concat_log::span(began.elapsed())
++                        );
++                        studio.notify(&t("studio.projectSaved"), false);
++                    }
++                }
++                Ok(_) => {
++                    let mut mirrored = false;
++                    #[cfg(target_os = "android")]
++                    {
++                        let report_name = name.clone();
++                        mirrored = crate::platform::sync_saved_project(
++                            std::path::Path::new(&mirror_path),
++                            false,
++                            move |result| {
++                                crate::host::on_ui(move |studio, _, _| match result {
++                                    Ok(where_saved) => log::debug!(
++                                        "project: autosaved {report_name} to {where_saved}"
++                                    ),
++                                    Err(error) => {
++                                        log::warn!(
++                                            "project: mirroring autosaved {report_name} failed: {error}"
++                                        );
++                                        studio.dirty = true;
++                                        studio.notify(
++                                            &tf("studio.couldNotSave", &[&error]),
++                                            true,
++                                        );
++                                    }
++                                });
++                            },
++                        );
++                    }
++                    if !mirrored {
++                        log::debug!(
++                            "project: autosaved {name} in {}",
++                            concat_log::span(began.elapsed())
++                        );
++                    }
+                 }
+-                Ok(_) => log::debug!(
+-                    "project: autosaved {name} in {}",
+-                    concat_log::span(began.elapsed())
+-                ),
+                 // The project stays marked as changed, so the next edit's
+                 // autosave and the next Save both try again.
+                 Err(error) if announce => {
+diff --git a/src/crates/concat/src/studio/project_files.rs b/src/crates/concat/src/studio/project_files.rs
+index c6a534b..90af9a4 100644
+--- a/src/crates/concat/src/studio/project_files.rs
++++ b/src/crates/concat/src/studio/project_files.rs
+@@ -571,6 +571,11 @@ impl Studio {
+                 let mut pane = std::mem::take(&mut self.media);
+                 pane.update(msg, self);
+                 self.media = pane;
++                // `after_change` assigned rows to the blank pane that was
++                // taken out while this message ran. Give the real bin its
++                // rows before it is published, or a freshly imported card
++                // reaches Slint with row 0 and cannot be dragged or picked.
++                self.assign_media_rows();
+             }
+             crate::panes::Msg::Monitor(msg) => {
+                 let mut pane = std::mem::take(&mut self.monitor);
+diff --git a/src/crates/concat/ui/timeline/lanes.slint b/src/crates/concat/ui/timeline/lanes.slint
+index 59ef549..83ecb7f 100644
+--- a/src/crates/concat/ui/timeline/lanes.slint
++++ b/src/crates/concat/ui/timeline/lanes.slint
+@@ -659,7 +659,13 @@ component Clip inherits Rectangle {
+                 // selects, a swipe scrolls, and only a hold picks the clip
+                 // up to move. An edge of the selected clip
+                 // still trims straight away: it was aimed at.
+-                if (root.finger && !(self.on-edge && root.item.selected)) {
++                // A real touch is a finger gesture on every shell, not just
++                // the phone one: on a tablet the desktop workspace still has
++                // to scroll its lanes under a finger instead of dragging the
++                // clip or drawing a selection band. A mouse keeps the
++                // desktop press-and-drag behaviour.
++                if ((root.finger || event.touch-finger-id != 0)
++                    && !(self.on-edge && root.item.selected)) {
+                     self.held = true;
+                     self.lifted = false;
+                     root.finger-pressed(self.origin-x, self.origin-y, event.touch-finger-id);
+@@ -1499,7 +1505,10 @@ export component Lanes inherits Rectangle {
+             root.scrubbed(Math.max(0,
+                 root.finger-playhead - (x - root.finger-x) / root.px-per-second));
+         } else if (root.finger-axis == 2) {
+-            root.track-scrolled(root.finger-last-y - y);
++            // Positive `track-scrolled` moves the stack down (toward later
++            // tracks). A finger moving up has a smaller y, so send the
++            // distance it travelled upward, not the reverse.
++            root.track-scrolled(y - root.finger-last-y);
+             root.finger-last-y = y;
+         }
+     }
+@@ -1725,6 +1734,9 @@ export component Lanes inherits Rectangle {
+             property <length> from-y;
+             property <length> to-x;
+             property <length> to-y;
++            /// This press is a touch gesture (or a phone shell's pointer),
++            /// not a mouse drag that should draw a selection band.
++            property <bool> finger-gesture;
+ 
+             pointer-event(event) => {
+                 if (event.kind == PointerEventKind.down) {
+@@ -1734,9 +1746,11 @@ export component Lanes inherits Rectangle {
+                     self.from-y = self.mouse-y;
+                     self.to-x = self.mouse-x;
+                     self.to-y = self.mouse-y;
+-                    if (root.finger) {
++                    if (root.finger || event.touch-finger-id != 0) {
++                        self.finger-gesture = true;
+                         root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id);
+                     } else {
++                        self.finger-gesture = false;
+                         self.drawing = true;
+                     }
+                 } else if (event.kind == PointerEventKind.up
+@@ -1758,7 +1772,7 @@ export component Lanes inherits Rectangle {
+                             root.stack-y(Math.min(self.from-y, self.to-y)),
+                             root.stack-y(Math.max(self.from-y, self.to-y)),
+                             self.additive);
+-                    } else if (root.finger && event.kind == PointerEventKind.up
++                    } else if (self.finger-gesture && event.kind == PointerEventKind.up
+                         && root.finger-up(event.touch-finger-id)) {
+                         // A tap on an empty lane: the playhead goes there,
+                         // and the empty band a press that never moved would
+@@ -1769,13 +1783,14 @@ export component Lanes inherits Rectangle {
+                             root.stack-y(self.from-y), root.stack-y(self.from-y),
+                             false);
+                     }
++                    self.finger-gesture = false;
+                 }
+             }
+ 
+             moved => {
+                 self.to-x = self.mouse-x;
+                 self.to-y = self.mouse-y;
+-                if (root.finger && self.pressed) {
++                if ((root.finger || self.finger-gesture) && self.pressed) {
+                     root.finger-moved(self.mouse-x, self.mouse-y, true);
+                 }
+             }
+@@ -2033,6 +2048,7 @@ export component Lanes inherits Rectangle {
+             // by whether the pointer travelled.
+             scrub := TouchArea {
+                 mouse-cursor: pointer;
++                property <bool> finger-gesture;
+ 
+                 changed mouse-x => {
+                     if (self.has-hover && !self.pressed) { root.hover-at(self.mouse-x); }
+@@ -2041,17 +2057,23 @@ export component Lanes inherits Rectangle {
+                     if (!self.has-hover) { root.hover-off(); }
+                 }
+                 pointer-event(event) => {
+-                    if (root.finger) {
++                    if (root.finger || event.touch-finger-id != 0) {
+                         // The ruler slides with the lanes under a finger;
+                         // a tap on it goes to the instant tapped.
+                         if (event.kind == PointerEventKind.down) {
++                            self.finger-gesture = true;
+                             root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id);
+                         } else if (event.kind == PointerEventKind.up
+-                            && root.finger-up(event.touch-finger-id)) {
+-                            root.scrubbed(Math.max(0, root.seconds-at(self.mouse-x)));
++                            || event.kind == PointerEventKind.cancel) {
++                            if (event.kind == PointerEventKind.up
++                                && root.finger-up(event.touch-finger-id)) {
++                                root.scrubbed(Math.max(0, root.seconds-at(self.mouse-x)));
++                            }
++                            self.finger-gesture = false;
+                         }
+                         return;
+                     }
++                    self.finger-gesture = false;
+                     if (event.kind == PointerEventKind.down) {
+                         root.scrubbing = true;
+                         root.pointer-x = self.mouse-x;
+@@ -2061,9 +2083,9 @@ export component Lanes inherits Rectangle {
+                     }
+                 }
+                 moved => {
+-                    if (root.finger) {
++                    if (root.finger || self.finger-gesture) {
+                         if (self.pressed) {
+-                            root.finger-moved(self.mouse-x, self.mouse-y, false);
++                            root.finger-moved(self.mouse-x, self.mouse-y, !root.finger);
+                         }
+                         return;
+                     }
+diff --git a/src/crates/concat/ui/workspace/media-pane.slint b/src/crates/concat/ui/workspace/media-pane.slint
+index a3ddb6c..e7d07f0 100644
+--- a/src/crates/concat/ui/workspace/media-pane.slint
++++ b/src/crates/concat/ui/workspace/media-pane.slint
+@@ -1989,10 +1989,12 @@ export component MediaPane inherits Rectangle {
+                         y: 0;
+                         width: parent.width;
+                         height: parent.height;
+-                        // A chip is clicked, not flicked: a Flickable that
+-                        // took the drag would take it off the chips, and
+-                        // the buttons do the moving.
+-                        interactive: false;
++                        // Touch and trackpad gestures pan the strip; a mouse
++                        // drag stays with the chips themselves, and the end
++                        // buttons remain the click-to-step route. Flickable
++                        // still forwards a tap to the chip under the finger.
++                        interactive: true;
++                        mouse-drag-pan-enabled: false;
+                         content-width: Math.max(self.width, chips.preferred-width);
+                         content-height: self.height;
+ 
+diff --git a/src/crates/concat/ui/workspace/pane.slint b/src/crates/concat/ui/workspace/pane.slint
+index 5884d93..f1c430a 100644
+--- a/src/crates/concat/ui/workspace/pane.slint
++++ b/src/crates/concat/ui/workspace/pane.slint
+@@ -86,55 +86,34 @@ export component PaneBody inherits VerticalLayout {
+     @children
+ }
+ 
+-// A wheel-scrolled body for panes whose content is taller than the pane.
+-//
+-// Not a Flickable: a Flickable claims any drag that crosses its threshold, and
+-// the inspector is full of controls that are themselves dragged — a number
+-// field scrubbed sideways, a knob, a bezier handle. Losing those gestures to
+-// the scroller is worse than losing kinetic scrolling, and a wheel is what a
+-// desktop editor is driven with anyway.
++// A wheel- and touch-scrolled body for panes whose content is taller than the
++// pane. Flickable handles touch pans and flings over any child, not only the
++// gaps between rows, while mouse drags stay with the controls (number fields,
++// knobs, sliders). Trackpads arrive as wheels and are handled by the same
++// Flickable. Its content is only taller than the viewport, never wider, so
++// horizontal control gestures are left alone.
+ export component PaneScroll inherits Rectangle {
+-    /// A finger drags the column as well: a press that no control took -
+-    /// on a label, a note, a heading, the air between rows - scrolls. Not
+-    /// a Flickable, which would take the drag off a control as well; a
+-    /// finger has no wheel, and this is the sheet a phone reads its
+-    /// Settings in.
++    /// Kept for callers that only enable finger dragging on the phone shell.
++    /// Touch panning is now available on every shell, including tablets.
+     in property <bool> finger;
+ 
+-    // The offset is clamped on read rather than only on write, so a pane that
+-    // shrinks under the content — or content that gets shorter — cannot leave
+-    // the viewport parked past the end.
+     property <length> overflow: Math.max(0px, content.preferred-height - root.height);
+-    property <length> offset;
+-    property <length> at: Math.max(-root.overflow, Math.min(0px, root.offset));
+-    /// Where the column was when the finger landed, and where the finger did.
+-    property <length> press-at;
+-    property <length> press-y;
++    property <length> at: -flick.content-y;
+ 
+     clip: true;
+ 
+-    wheel := TouchArea {
+-        // A scroll the inner controls do not handle bubbles up to here; this
+-        // is an ancestor of the content, not a sibling, which is what makes
+-        // that work.
+-        scroll-event(event) => {
+-            root.offset = root.at + event.delta-y;
+-            return EventResult.accept;
+-        }
+-        pointer-event(event) => {
+-            if (root.finger && event.kind == PointerEventKind.down) {
+-                root.press-at = root.at;
+-                root.press-y = self.mouse-y;
+-            }
+-        }
+-        moved => {
+-            if (root.finger && self.pressed) {
+-                root.offset = root.press-at + (self.mouse-y - root.press-y);
+-            }
+-        }
++    flick := Flickable {
++        x: 0;
++        y: 0;
++        width: root.width;
++        height: root.height;
++        interactive: true;
++        mouse-drag-pan-enabled: false;
++        content-width: self.width;
++        content-height: Math.max(self.height, content.preferred-height);
+ 
+         content := VerticalLayout {
+-            y: root.at;
++            width: flick.width;
+             height: self.preferred-height;
+ 
+             @children
+@@ -150,7 +129,7 @@ export component PaneScroll inherits Rectangle {
+         height: root.height;
+         viewport: root.height;
+         content: root.height + root.overflow;
+-        offset: -root.at;
+-        scrolled(to) => { root.offset = -to; }
++        offset: flick.content-y;
++        scrolled(to) => { flick.content-y = -to; }
+     }
+ }

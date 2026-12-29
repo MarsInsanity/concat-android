@@ -9,7 +9,7 @@ the screen instead of sitting inside a portrait window. The packaging approach f
 pin upstream, build it for Android at build time, and keep this repository small
 enough to rebase when upstream moves.
 
-**Prebuilt test APKs:** [GitHub Releases — v0.2.12-android.2](https://github.com/MarsInsanity/concat-android/releases/tag/v0.2.12-android.2).
+**Prebuilt test APKs:** [GitHub Releases — v0.2.12-android.3](https://github.com/MarsInsanity/concat-android/releases/tag/v0.2.12-android.3).
 
 > **Upstream status:** the pinned revision is the last upstream commit that
 > contains Concat's complete Slint Android shell. One commit later, upstream
@@ -21,8 +21,8 @@ enough to rebase when upstream moves.
 
 | Artifact | What was checked |
 |---|---|
-| **x86_64 emulator APK** | Built from the pinned upstream Slint shell plus the tablet desktop patch. Installed and cold-launched on Android 15 (API 35) at phone size (1080×2400) and tablet size (2560×1600, 320 dpi). On the tablet, the welcome screen, new-project sheet, desktop editor and File menu were opened. The earlier smoke build imported an upstream video fixture and exported a 1080p H.264 MP4 using MediaCodec. |
-| **arm64-v8a APK** | Shipping build for physical phones and tablets; see [Verification](docs/VERIFICATION.md) for the artifact hash and current status. |
+| **x86_64 emulator APK** | Built from the pinned upstream Slint shell plus the tablet desktop and interaction-fix patches. The tablet desktop patch was checked at phone size (1080×2400) and tablet size (2560×1600, 320 dpi) on Android 15 (API 35). On the tablet, the interaction-fix build verified Open Project and Save through the system folder picker, reopening after a force-stop, immediate drag-and-drop of a freshly imported asset, finger and wheel scrolling of the timeline, media tabs and asset properties, and horizontal swiping of the media tab strip. The smoke build also imported an upstream video fixture and exported a 1080p H.264 MP4 using MediaCodec. |
+| **arm64-v8a APK** | Shipping build for physical phones and tablets; see [Verification](docs/VERIFICATION.md) for the artifact hash and current status. Runtime checks were performed on x86_64; physical arm64 hardware was not available. |
 | **Physical devices** | Not tested yet. The emulator runs SwiftShader software rendering, so GPU performance and device-specific behavior are unmeasured. |
 
 ### Screenshots from the x86_64 emulator
@@ -55,6 +55,40 @@ The tablet presentation is supplied by [`patches/0001-tablet-desktop-mode.patch`
 - the decorative desktop minimize/maximize/close buttons are hidden on Android,
   where the system window supplies those controls.
 
+### Interaction fixes
+
+[`patches/0002-android-interaction-fixes.patch`](patches/0002-android-interaction-fixes.patch)
+fixes the tablet interaction problems found after the desktop-mode release:
+
+- **Open Project and Save** use Android's Storage Access Framework folder
+  picker. Opening a project copies the chosen document tree into app storage
+  and loads it; saving mirrors the project manifest (`concat.json`) back into
+  the bound document tree, including on autosave.
+- **Freshly imported media** is assigned a media-bin row immediately, so a new
+  card can be dragged straight onto the timeline without double-clicking it
+  first.
+- **Timeline scrolling** works with a finger and with a mouse wheel or
+  trackpad. A vertical finger drag on an empty lane or on a clip scrolls the
+  tracks instead of drawing a selection band or moving the clip.
+- **Media, audio, text, stickers and other vertical panes** use native
+  flickable scrolling for touch and wheel/trackpad input, and the media tab
+  strip can be swiped horizontally.
+- **Asset properties** scroll with a finger and with a mouse wheel or
+  trackpad.
+
+Verified on the Android 15 tablet emulator:
+
+| Open saved project | Finger-scroll timeline | Finger-scroll properties | Fresh import dragged immediately |
+|---|---|---|---|
+| <img src="docs/screenshots/tablet-open-project.png" width="420" alt="Saved project reopened through the Android folder picker"> | <img src="docs/screenshots/tablet-timeline-finger-scroll.png" width="420" alt="Timeline scrolled down with a finger swipe"> | <img src="docs/screenshots/tablet-properties-finger-scroll.png" width="420" alt="Asset properties scrolled down with a finger swipe"> | <img src="docs/screenshots/tablet-fresh-import-drag.png" width="420" alt="Freshly imported FreshDragTest.mp4 placed on the timeline without double-clicking"> |
+
+The media pane also scrolls with touch and wheel input, and its tab strip
+swipes horizontally:
+
+| Text presets scrolled with touch | Media tab strip swiped left |
+|---|---|
+| <img src="docs/screenshots/tablet-media-text-scroll.png" width="420" alt="Text and captions presets scrolled down with a finger swipe"> | <img src="docs/screenshots/tablet-media-tabs-swipe.png" width="420" alt="Media tab strip swiped left to reveal later tabs"> |
+
 ## What is in this port
 
 **No fork of the Rust or Java sources is checked in.** Upstream commit
@@ -69,7 +103,8 @@ The tablet presentation is supplied by [`patches/0001-tablet-desktop-mode.patch`
 
 This repository adds reproducible fetch/patch/build/verify wrappers, records
 the toolchain and upstream provenance, ships build artifacts, and carries the
-tablet desktop change in the patch queue under [`patches/`](patches/README.md).
+tablet desktop and interaction fixes in the patch queue under
+[`patches/`](patches/README.md).
 
 ## Build
 
@@ -232,9 +267,10 @@ UI and is outside this port's goal.
   creating a project through the desktop sheet, the full editor, the File menu,
   and switching the same emulator between tablet and phone display sizes. The
   arm64 release was verified statically, not on physical tablet hardware.
-- Android folder dialogs (`Open project` / folder Browse) still use desktop
-  folder-picker plumbing and do nothing. Recent projects, New project with the
-  default location, media import and export publishing work on Android.
+- Open Project and Save use Android's system folder picker and mirror the
+  project manifest into the chosen document tree. Imported media stays in app
+  storage and is referenced by absolute path; moving a project to another
+  device or clearing app data requires relinking its media.
 - The build is tied to upstream's last Slint-Android revision until upstream
   changes are adapted as described above.
 - ffmpeg is built per ABI at pinned version 8.1.4; the upstream snapshot's

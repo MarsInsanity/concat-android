@@ -13,6 +13,12 @@ port-only changes while leaving upstream's engine sources untouched:
   desktop Slint workspace for tablets and the phone workspace for phones;
   requests sensor landscape on tablets and portrait on phones; and hides the
   decorative desktop window buttons on Android.
+- `0002-android-interaction-fixes.patch` — adds Android Storage Access Framework
+  project Open/Save through the system folder picker; repairs media-bin row
+  assignment so a freshly imported asset can be dragged immediately; makes
+  native touch and mouse-wheel scrolling work in the media tabs, asset
+  properties and other vertical panes; and lets a finger scroll the timeline
+  instead of drawing a selection band or moving a clip.
 
 To add a patch:
 
@@ -21,4 +27,4 @@ To add a patch:
    `git -C .cache/upstream diff > patches/0001-short-name.patch`.
 3. Reset `.cache/upstream` and run `scripts/fetch-upstream.sh` again to prove
    that the patch applies to a clean checkout.
-4. Rebuild both targets and run the Android checks in `docs/verification.md`.
+4. Rebuild both targets and run the Android checks in `docs/VERIFICATION.md`.
