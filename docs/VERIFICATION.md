@@ -6,7 +6,67 @@ under WSL2 on a Windows host, with Android SDK build-tools 35.0.0, NDK
 `google_apis`, x86_64, 1080×2400 at 420 dpi, with KVM acceleration and
 SwiftShader software Vulkan rendering.
 
-## x86_64 emulator APK
+## Tablet desktop build (v0.2.12-android.2)
+
+The phone verification below is retained from the initial v0.2.12-android.1
+port. For the tablet desktop update, the same pinned upstream was rebuilt from
+a clean fetch with `patches/0001-tablet-desktop-mode.patch` applied.
+
+### Tablet emulator run
+
+The x86_64 smoke-enabled APK was installed on an Android 15 Pixel Tablet AVD
+at 2560×1600 and 320 dpi, with software SwiftShader Vulkan. No smoke clip was
+supplied, so the app took its normal launch path. Logcat reported:
+
+```text
+concat_android::display: display: tablet desktop shell: true
+```
+
+- The welcome workspace filled the landscape display with the left rail and
+  main panel. The desktop New project sheet opened and created an
+  `Untitled project` in the default app location.
+- The editor opened with the desktop menu bar (`File`, `Edit`, `View`), left
+  tool rail and media pane, preview monitor, right details panel and bottom
+  timeline. The File menu showed the desktop commands. The decorative
+  minimize/maximize/close buttons were absent; Android supplies the system
+  window controls.
+- Screenshots: [welcome](screenshots/tablet-welcome.png),
+  [new project](screenshots/tablet-new-project-sheet.png),
+  [editor](screenshots/tablet-editor.png), and
+  [File menu](screenshots/tablet-file-menu.png).
+
+### Phone-size regression
+
+The same installed x86_64 APK was relaunched after temporarily setting the
+emulator display to 1080×2400 at 420 dpi (`adb shell wm size` / `wm density`).
+Logcat reported `display: tablet desktop shell: false`; the portrait phone
+shell filled the display (`_research/tablet-on-phone.png`, kept outside the
+distribution repository). Resetting the display overrides and relaunching
+reported `display: tablet desktop shell: true` and restored the full desktop
+workspace. The activity stayed resumed in both modes with no fatal log lines.
+
+### Updated artifacts
+
+- x86_64 smoke update: `dist/Concat-0.2.12-x86_64-smoke.apk`, 106,021,836
+  bytes, SHA-256
+  `f6093d90b6b766e289d909e060bb0948d6dd0c5c0593137b64cf1aa0c86b784e`.
+  Signature v2/v3 verify with the development certificate; manifest has
+  `orientation="unspecified"`, minSdk 26, targetSdk 35 and ABI x86_64.
+- arm64-v8a update: `dist/Concat-0.2.12-arm64-v8a.apk`, 99,033,992 bytes,
+  SHA-256
+  `2a7ad032e8ffdf52a8e53f43ae559355143a31127f5d1194b2eb49ecd24ae56c`.
+  `verify-apk.sh` reports valid v2/v3 signatures with the development
+  certificate, package `app.concat.editor` versionName 0.2.12 versionCode
+  16777740, minSdk 26, targetSdk 35, ABI arm64-v8a. `readelf` reports all
+  LOAD segments aligned to `0x4000` (16 KB) and ELF build ID
+  `ab42c5568ed29c743b6994869de3866f8ba4416f`. Both APKs' binary manifests
+  report `screenOrientation = -1` (`unspecified`).
+
+Not exercised on the tablet build: a full edited export, arbitrary Android
+storage providers, arm64 tablet hardware, or real GPU rendering. Desktop
+folder Browse / Open project still lacks an Android folder-picker bridge.
+
+## Initial x86_64 phone build (v0.2.12-android.1)
 
 Artifact: `Concat-0.2.12-x86_64-smoke.apk` (smoke-enabled build;
 106,017,740 bytes; SHA-256
@@ -69,7 +129,7 @@ missing-media dialog because its clip had been removed; the dialog was
 dismissed to capture the editor with its timeline and tool panels in
 [screenshots/editor.png](screenshots/editor.png).
 
-## arm64-v8a shipping APK
+## Initial arm64-v8a phone build (v0.2.12-android.1)
 
 Artifact: `dist/Concat-0.2.12-arm64-v8a.apk` (release, without the smoke
 feature). Size 99,038,088 bytes; SHA-256

@@ -4,11 +4,15 @@
 filename order, with `git apply` after checking out the commit in
 `port/upstream.lock`.
 
-The initial v0.2.12 port has no entries here. The pinned upstream commit still
-contains the complete Slint Android shell, its Java document bridge and the
-FFmpeg/ONNX build helpers, so it builds unchanged. The patch queue is kept so
-later Android compatibility fixes or upstream engine backports have a stable
-place to live without forking the whole engine.
+The pinned upstream commit already contains the complete Slint Android shell,
+its Java document bridge and the FFmpeg/ONNX build helpers. The queue holds
+port-only changes while leaving upstream's engine sources untouched:
+
+- `0001-tablet-desktop-mode.patch` — removes the portrait-only manifest lock;
+  detects tablets by smallest width (at least 600 dp) at startup; selects the
+  desktop Slint workspace for tablets and the phone workspace for phones;
+  requests sensor landscape on tablets and portrait on phones; and hides the
+  decorative desktop window buttons on Android.
 
 To add a patch:
 

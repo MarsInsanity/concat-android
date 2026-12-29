@@ -2,12 +2,14 @@
 
 An Android port of [jub0t/Concat](https://github.com/jub0t/Concat) that runs
 **Concat's desktop Slint interface** on a phone or tablet, rather than a separate
-touch-first UI. The packaging approach follows
+touch-first UI. Phones keep the portrait phone controls. Tablets (smallest width
+at least 600 dp) switch to the complete desktop workspace in landscape, filling
+the screen instead of sitting inside a portrait window. The packaging approach follows
 [MostafaXS1/artcraft-android](https://github.com/MostafaXS1/artcraft-android):
 pin upstream, build it for Android at build time, and keep this repository small
 enough to rebase when upstream moves.
 
-**Prebuilt test APKs:** [GitHub Releases — v0.2.12-android.1](https://github.com/MarsInsanity/concat-android/releases/tag/v0.2.12-android.1).
+**Prebuilt test APKs:** [GitHub Releases — v0.2.12-android.2](https://github.com/MarsInsanity/concat-android/releases/tag/v0.2.12-android.2).
 
 > **Upstream status:** the pinned revision is the last upstream commit that
 > contains Concat's complete Slint Android shell. One commit later, upstream
@@ -19,9 +21,9 @@ enough to rebase when upstream moves.
 
 | Artifact | What was checked |
 |---|---|
-| **x86_64 emulator APK** | Built from the pinned upstream Slint shell. Installed and cold-launched on Android 15 (API 35), 1080×2400. Smoke build imported an upstream video fixture and exported a 1080p H.264 MP4 using MediaCodec. |
-| **arm64-v8a APK** | Shipping build for physical phones; see [Verification](docs/VERIFICATION.md) for the artifact hash and current status. |
-| **Physical phone** | Not tested yet. The emulator runs SwiftShader software rendering, so GPU performance and all handset-specific behavior are unmeasured. |
+| **x86_64 emulator APK** | Built from the pinned upstream Slint shell plus the tablet desktop patch. Installed and cold-launched on Android 15 (API 35) at phone size (1080×2400) and tablet size (2560×1600, 320 dpi). On the tablet, the welcome screen, new-project sheet, desktop editor and File menu were opened. The earlier smoke build imported an upstream video fixture and exported a 1080p H.264 MP4 using MediaCodec. |
+| **arm64-v8a APK** | Shipping build for physical phones and tablets; see [Verification](docs/VERIFICATION.md) for the artifact hash and current status. |
+| **Physical devices** | Not tested yet. The emulator runs SwiftShader software rendering, so GPU performance and device-specific behavior are unmeasured. |
 
 ### Screenshots from the x86_64 emulator
 
@@ -36,11 +38,27 @@ missing media. The timeline and tool panels are the real desktop UI.
 The actual MP4 produced by the app during the export smoke test is in
 [docs/verification/exported-smoke.mp4](docs/verification/exported-smoke.mp4).
 
+### Tablet desktop mode
+
+These screenshots are from the updated x86_64 build on the Android 15 Pixel
+Tablet emulator (2560×1600, 320 dpi):
+
+| Welcome (desktop workspace) | New project sheet | Editor in landscape | File menu |
+|---|---|---|---|
+| <img src="docs/screenshots/tablet-welcome.png" width="420" alt="Full desktop welcome workspace on a landscape tablet"> | <img src="docs/screenshots/tablet-new-project-sheet.png" width="420" alt="Desktop New project sheet on a tablet"> | <img src="docs/screenshots/tablet-editor.png" width="420" alt="Full desktop editor and timeline on a tablet"> | <img src="docs/screenshots/tablet-file-menu.png" width="420" alt="Desktop File menu on a tablet"> |
+
+The tablet presentation is supplied by [`patches/0001-tablet-desktop-mode.patch`](patches/0001-tablet-desktop-mode.patch):
+
+- the Android activity no longer locks every device to portrait;
+- at startup, tablets request sensor landscape and select the desktop Slint
+  workspace (`phone = false`), while phones stay in the portrait phone shell;
+- the decorative desktop minimize/maximize/close buttons are hidden on Android,
+  where the system window supplies those controls.
+
 ## What is in this port
 
-**No fork of the Rust or Java sources is checked in, and the initial patch queue
-is empty.** Upstream commit `b89dd8a20d490424bf612748e61d08b77cade4d8` already
-has:
+**No fork of the Rust or Java sources is checked in.** Upstream commit
+`b89dd8a20d490424bf612748e61d08b77cade4d8` already has:
 
 - `src/crates/concat-android`, a NativeActivity entry point that calls the same
   `concat` desktop application used on Windows, macOS and Linux;
@@ -50,9 +68,8 @@ has:
 - upstream's FFmpeg, ONNX Runtime, 16 KB page-alignment and APK signing setup.
 
 This repository adds reproducible fetch/patch/build/verify wrappers, records
-the toolchain and upstream provenance, and ships build artifacts. The patch
-queue under [`patches/`](patches/README.md) is where any future port-only source
-change belongs.
+the toolchain and upstream provenance, ships build artifacts, and carries the
+tablet desktop change in the patch queue under [`patches/`](patches/README.md).
 
 ## Build
 
@@ -84,7 +101,7 @@ The build takes tens of minutes from a cold cache.
 git clone https://github.com/MarsInsanity/concat-android
 cd concat-android
 
-# Shipping arm64 phone build
+# Shipping arm64 build for phones and tablets
 scripts/build-android.sh
 
 # Emulator build with the smoke import/export path
@@ -149,7 +166,7 @@ lines. `--export` requires the `--smoke` x86_64 build: it pushes upstream's
 for the app to finish all frames and exit cleanly. Screenshots and logs are
 written under `.cache/smoke-x86_64/`.
 
-For a physical phone, install a normal (non-smoke) arm64 APK:
+For a physical phone or tablet, install a normal (non-smoke) arm64 APK:
 
 ```bash
 adb install -r dist/Concat-0.2.12-arm64-v8a.apk
@@ -197,7 +214,7 @@ UI and is outside this port's goal.
 |---|---|
 | `scripts/` | Fetch/patch, build, sign-check, emulator smoke and development keystore helpers |
 | `port/upstream.lock` | Pinned upstream and toolchain versions |
-| `patches/` | Ordered `git apply` patch queue; initially empty |
+| `patches/` | Ordered `git apply` patch queue, including the tablet desktop mode patch |
 | `keys/` | Public development signing key and its warning/regeneration notes |
 | `docs/screenshots/` | Emulator screenshots of the running port |
 | `docs/verification/` | Real app-exported MP4 and verification record |
@@ -211,6 +228,13 @@ UI and is outside this port's goal.
 - Launch, the desktop project/editor UI, project persistence shown by the
   recent-projects list, media-import plumbing and a real hardware-encoded export
   were exercised. That is not a full manual test of every editor feature.
+- Tablet desktop mode was exercised on an x86_64 tablet emulator: welcome,
+  creating a project through the desktop sheet, the full editor, the File menu,
+  and switching the same emulator between tablet and phone display sizes. The
+  arm64 release was verified statically, not on physical tablet hardware.
+- Android folder dialogs (`Open project` / folder Browse) still use desktop
+  folder-picker plumbing and do nothing. Recent projects, New project with the
+  default location, media import and export publishing work on Android.
 - The build is tied to upstream's last Slint-Android revision until upstream
   changes are adapted as described above.
 - ffmpeg is built per ABI at pinned version 8.1.4; the upstream snapshot's
