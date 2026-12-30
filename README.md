@@ -159,8 +159,8 @@ The build takes tens of minutes from a cold cache.
 ### Build an APK
 
 ```bash
-git clone https://github.com/MarsInsanity/concat-android
-cd concat-android
+git clone https://github.com/MarsInsanity/notcat
+cd notcat
 
 # Shipping arm64 build for phones and tablets
 scripts/build-android.sh
@@ -172,9 +172,9 @@ scripts/build-android.sh --target x86_64 --smoke
 `--target both` builds the normal arm64-v8a and x86_64 APKs. Outputs go to
 `dist/`:
 
-- `Concat-0.2.12-arm64-v8a.apk`
-- `Concat-0.2.12-x86_64.apk`
-- `Concat-0.2.12-x86_64-smoke.apk` (only with `--target x86_64 --smoke`)
+- `Notcat-0.2.12-arm64-v8a.apk`
+- `Notcat-0.2.12-x86_64.apk`
+- `Notcat-0.2.12-x86_64-smoke.apk` (only with `--target x86_64 --smoke`)
 - `SHA256SUMS`
 
 The script fetches the exact upstream commit into `.cache/upstream`, resets it,
@@ -211,7 +211,7 @@ private release key.
 
 ```bash
 # APK hash, ABI contents, v2/v3 signature and manifest
-scripts/verify-apk.sh dist/Concat-0.2.12-arm64-v8a.apk
+scripts/verify-apk.sh dist/Notcat-0.2.12-arm64-v8a.apk
 
 # Launch smoke test on a connected emulator or phone (defaults to the x86_64 smoke APK)
 scripts/smoke-test.sh
@@ -230,7 +230,7 @@ written under `.cache/smoke-x86_64/`.
 For a physical phone or tablet, install a normal (non-smoke) arm64 APK:
 
 ```bash
-adb install -r dist/Concat-0.2.12-arm64-v8a.apk
+adb install -r dist/Notcat-0.2.12-arm64-v8a.apk
 adb shell am start -n com.marsinsanity.notcat/android.app.NativeActivity
 ```
 

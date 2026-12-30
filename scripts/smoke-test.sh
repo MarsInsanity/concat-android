@@ -16,7 +16,7 @@ With --export: also pushes upstream's picture-starts-late.mov fixture as
 smoke-export.mov, lets the smoke build import it, export a 1080p H.264 MP4,
 and exits. Requires an x86_64 APK built with --smoke.
 
-Default APK: dist/Concat-0.2.12-x86_64-smoke.apk
+Default APK: dist/Notcat-0.2.12-x86_64-smoke.apk
 Requires an adb-visible device and an existing upstream checkout (.cache/upstream).
 EOF
 }
@@ -37,7 +37,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-apk="${1:-$PORT_ROOT/dist/Concat-${CONCAT_VERSION}-x86_64-smoke.apk}"
+apk="${1:-$PORT_ROOT/dist/Notcat-${CONCAT_VERSION}-x86_64-smoke.apk}"
 [ -f "$apk" ] || die "no APK at $apk; build with: scripts/build-android.sh --target x86_64 --smoke"
 apk="$(cd "$(dirname "$apk")" && pwd)/$(basename "$apk")"
 [ -d "$UPSTREAM_DIR/src" ] || die "no upstream checkout at $UPSTREAM_DIR; run scripts/fetch-upstream.sh"

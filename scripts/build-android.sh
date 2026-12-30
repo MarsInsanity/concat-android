@@ -26,7 +26,7 @@ Environment overrides:
   CARGO_APK_RELEASE_KEYSTORE_PASSWORD
                                Keystore password (default: concat)
 
-Outputs go to dist/Concat-0.2.12-<abi>[-smoke].apk plus dist/SHA256SUMS.
+Outputs go to dist/Notcat-0.2.12-<abi>[-smoke].apk plus dist/SHA256SUMS.
 EOF
 }
 
@@ -130,7 +130,7 @@ build_one() {
 
   local suffix=""
   [ "$smoke" -eq 1 ] && suffix="-smoke"
-  local name="Concat-${CONCAT_VERSION}-${label}${suffix}.apk"
+  local name="Notcat-${CONCAT_VERSION}-${label}${suffix}.apk"
   mkdir -p "$PORT_ROOT/dist"
   install -m 0644 "$apk" "$PORT_ROOT/dist/$name"
   echo "Built dist/$name"

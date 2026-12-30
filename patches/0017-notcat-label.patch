@@ -1,0 +1,8 @@
+diff --git a/src/crates/concat-android/Cargo.toml b/src/crates/concat-android/Cargo.toml
+--- a/src/crates/concat-android/Cargo.toml
++++ b/src/crates/concat-android/Cargo.toml
+@@ -77,3 +77,3 @@
+ [package.metadata.android.application]
+-label = "Concat"
++label = "Notcat"
+ icon = "@mipmap/ic_launcher"
