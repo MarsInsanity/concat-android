@@ -1,0 +1,337 @@
+diff --git a/src/crates/concat-android/java/ConcatFiles.java b/src/crates/concat-android/java/ConcatFiles.java
+index d6d2424..5eaf7e7 100644
+--- a/src/crates/concat-android/java/ConcatFiles.java
++++ b/src/crates/concat-android/java/ConcatFiles.java
+@@ -107,8 +107,8 @@ public class ConcatFiles extends Fragment {
+     private int treeRequest;
+     /** The locally saved project a save-picker answer belongs to. */
+     private String localProject;
+-    /** Whether a failed answer should be put on screen by the caller. */
+-    private boolean announceSync;
++    /** Relink can choose a media directory; Open must not import an arbitrary tree. */
++    private boolean requireProject;
+     /** Rust's handle for this save request, echoed back with its answer. */
+     private int syncToken;
+     /** The persistable grant flags the activity result carried. */
+@@ -833,8 +833,8 @@ public class ConcatFiles extends Fragment {
+      * {@link #folderPicked}. The grant and the working copy are bound, so
+      * later saves and autosaves are mirrored back to the same folder.
+      */
+-    public static void openProject(final Activity activity) {
+-        showTree(activity, REQUEST_OPEN_PROJECT, null, true, 0);
++    public static void openProject(final Activity activity, boolean requireProject) {
++        showTree(activity, REQUEST_OPEN_PROJECT, null, requireProject, 0);
+     }
+ 
+     /**
+@@ -861,7 +861,7 @@ public class ConcatFiles extends Fragment {
+         String bound = prefs.getString(TREE_PREFIX + canonical, null);
+         if (bound == null || bound.isEmpty()) {
+             if (announce) {
+-                showTree(activity, REQUEST_SAVE_PROJECT, canonical, true, token);
++                showTree(activity, REQUEST_SAVE_PROJECT, canonical, false, token);
+             } else {
+                 reportSync(token, 0, "");
+             }
+@@ -887,7 +887,7 @@ public class ConcatFiles extends Fragment {
+ 
+     /** Adds a fresh fragment and opens the system's folder picker. */
+     private static void showTree(
+-            final Activity activity, final int request, final String localPath, final boolean announce,
++            final Activity activity, final int request, final String localPath, final boolean requireProject,
+             final int token) {
+         if (activity == null) {
+             return;
+@@ -904,7 +904,7 @@ public class ConcatFiles extends Fragment {
+                 ConcatFiles fragment = new ConcatFiles();
+                 fragment.treeRequest = request;
+                 fragment.localProject = localPath;
+-                fragment.announceSync = announce;
++                fragment.requireProject = requireProject;
+                 fragment.syncToken = token;
+                 current = fragment;
+                 manager.beginTransaction()
+@@ -959,7 +959,6 @@ public class ConcatFiles extends Fragment {
+             @Override
+             public void run() {
+                 try {
+-                    takeTreeGrant(activity, tree, treeFlags);
+                     if (treeRequest == REQUEST_OPEN_PROJECT) {
+                         // A folder first chosen through Save already has a working
+                         // copy. Opening a second one would fork its edit history.
+@@ -967,26 +966,42 @@ public class ConcatFiles extends Fragment {
+                             if (entry.getKey().startsWith(TREE_PREFIX) && tree.toString().equals(entry.getValue())) {
+                                 File local = new File(entry.getKey().substring(TREE_PREFIX.length()));
+                                 if (manifestIn(local) != null) {
++                                    takeTreeGrant(activity, tree, treeFlags);
+                                     answerFolder(local.getAbsolutePath());
+                                     return;
+                                 }
+                             }
+                         }
+                         File root = openedRoot(activity, tree);
+-                        if (!root.isDirectory() || manifestIn(root) == null) {
+-                            if (root.exists()) {
+-                                deleteTree(root);
+-                            }
++                        ContentResolver resolver = activity.getContentResolver();
++                        if (requireProject && manifestIn(root) == null
++                                && findChild(resolver, tree, "concat.json", "wolfcut.json",
++                                        "draft_info.json", "draft_content.json") == null) {
++                            throw new IOException("Choose a project folder containing concat.json or a CapCut draft.");
++                        }
++                        takeTreeGrant(activity, tree, treeFlags);
++                        if (manifestIn(root) == null) {
++                            // An older tablet may have created projects under this directory.
++                            // Never clear it, even if it has no manifest of its own.
++                            root = new File(root.getParentFile(), UUID.randomUUID().toString());
+                             if (!root.mkdirs()) {
+                                 throw new IOException("Could not make room for the opened project");
+                             }
+-                            copyTree(activity, tree, root);
++                            try {
++                                copyTree(activity, tree, root);
++                            } catch (IOException | RuntimeException error) {
++                                deleteTree(root);
++                                throw error;
++                            }
++                        }
++                        if (manifestIn(root) != null) {
++                            projectPrefs(activity).edit()
++                                    .putString(TREE_PREFIX + root.getCanonicalPath(), tree.toString())
++                                    .apply();
+                         }
+-                        projectPrefs(activity).edit()
+-                                .putString(TREE_PREFIX + root.getCanonicalPath(), tree.toString())
+-                                .apply();
+                         answerFolder(root.getAbsolutePath());
+                     } else {
++                        takeTreeGrant(activity, tree, treeFlags);
+                         String message = saveIntoTree(activity, new File(localProject), tree);
+                         answerSync(1, message);
+                     }
+@@ -1009,8 +1024,7 @@ public class ConcatFiles extends Fragment {
+         String key = TREE_PREFIX + canonical;
+         synchronized (PROJECT_WRITE_LOCK) {
+             ContentResolver resolver = activity.getContentResolver();
+-            if (findChild(resolver, tree, "concat.json", false) != null
+-                    || findChild(resolver, tree, "wolfcut.json", false) != null) {
++            if (findChild(resolver, tree, "concat.json", "wolfcut.json") != null) {
+                 throw new IOException("This folder already contains a project. Choose a new folder.");
+             }
+             projectPrefs(activity).edit().putString(key, tree.toString()).apply();
+@@ -1061,7 +1075,7 @@ public class ConcatFiles extends Fragment {
+         ContentResolver resolver = activity.getContentResolver();
+         Uri parent = DocumentsContract.buildDocumentUriUsingTree(
+                 tree, DocumentsContract.getTreeDocumentId(tree));
+-        Uri target = findChild(resolver, tree, manifest.getName(), false);
++        Uri target = findChild(resolver, tree, manifest.getName());
+         if (target == null) {
+             target = DocumentsContract.createDocument(resolver, parent, "application/json", manifest.getName());
+         }
+@@ -1092,7 +1106,7 @@ public class ConcatFiles extends Fragment {
+      * answering null when the provider cannot be queried, because creating
+      * a second manifest beside an unseen one would be worse than failing.
+      */
+-    private static Uri findChild(ContentResolver resolver, Uri tree, String name, boolean directory)
++    private static Uri findChild(ContentResolver resolver, Uri tree, String... names)
+             throws IOException {
+         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                 tree, DocumentsContract.getTreeDocumentId(tree));
+@@ -1112,8 +1126,12 @@ public class ConcatFiles extends Fragment {
+                 String shown = cursor.getString(1);
+                 String mime = cursor.getString(2);
+                 boolean isDirectory = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+-                if (id != null && name.equals(shown) && isDirectory == directory) {
+-                    return DocumentsContract.buildDocumentUriUsingTree(tree, id);
++                if (id != null && !isDirectory) {
++                    for (String name : names) {
++                        if (name.equals(shown)) {
++                            return DocumentsContract.buildDocumentUriUsingTree(tree, id);
++                        }
++                    }
+                 }
+             }
+             return null;
+diff --git a/src/crates/concat-android/src/lib.rs b/src/crates/concat-android/src/lib.rs
+index 7159143..554fc55 100644
+--- a/src/crates/concat-android/src/lib.rs
++++ b/src/crates/concat-android/src/lib.rs
+@@ -360,7 +360,7 @@ mod folders {
+ 
+     pub fn install(app: &AndroidApp) {
+         let app = app.clone();
+-        concat::install_folder_picker(Box::new(move |_title, _start, on_picked| {
++        concat::install_folder_picker(Box::new(move |require_project, on_picked| {
+             let previous = PENDING
+                 .lock()
+                 .map(|mut slot| slot.replace(on_picked))
+@@ -373,8 +373,8 @@ mod folders {
+                 env.call_static_method(
+                     class,
+                     jni_str!("openProject"),
+-                    jni_sig!("(Landroid/app/Activity;)V"),
+-                    &[activity.into()],
++                    jni_sig!("(Landroid/app/Activity;Z)V"),
++                    &[activity.into(), require_project.into()],
+                 )?;
+                 Ok(())
+             });
+diff --git a/src/crates/concat/src/host.rs b/src/crates/concat/src/host.rs
+index adf116a..6d71337 100644
+--- a/src/crates/concat/src/host.rs
++++ b/src/crates/concat/src/host.rs
+@@ -701,11 +701,12 @@ pub fn pick_files_then(
+ pub fn pick_folder_then(
+     title: String,
+     start: String,
++    require_project: bool,
+     then: impl FnOnce(&mut Studio, &App, &Models, std::path::PathBuf) + Send + 'static,
+ ) {
+     if cfg!(target_os = "android") {
+         let _ = slint::invoke_from_event_loop(move || {
+-            crate::platform::pick_folder_async(&title, &start, move |folder| {
++            crate::platform::pick_folder_async(&title, &start, require_project, move |folder| {
+                 if let Some(folder) = folder {
+                     on_ui(move |studio, app, models| then(studio, app, models, folder));
+                 }
+diff --git a/src/crates/concat/src/panes/export.rs b/src/crates/concat/src/panes/export.rs
+index 2d1e74b..169558a 100644
+--- a/src/crates/concat/src/panes/export.rs
++++ b/src/crates/concat/src/panes/export.rs
+@@ -176,6 +176,7 @@ impl ExportPane {
+                 crate::host::pick_folder_then(
+                     title,
+                     current,
++                    false,
+                     |studio, _, _, folder| {
+                         studio.handle(Msg::Export(ExportMsg::FolderChosen(
+                             folder.to_string_lossy().into_owned(),
+diff --git a/src/crates/concat/src/panes/relink.rs b/src/crates/concat/src/panes/relink.rs
+index e8cb85f..6e39d84 100644
+--- a/src/crates/concat/src/panes/relink.rs
++++ b/src/crates/concat/src/panes/relink.rs
+@@ -65,6 +65,7 @@ impl RelinkPane {
+                 crate::host::pick_folder_then(
+                     title,
+                     String::new(),
++                    false,
+                     |studio, _, _, folder| {
+                         studio.handle(crate::panes::Msg::Relink(RelinkMsg::RelinkIn(folder)));
+                     },
+diff --git a/src/crates/concat/src/panes/start.rs b/src/crates/concat/src/panes/start.rs
+index 7c6135e..c199a18 100644
+--- a/src/crates/concat/src/panes/start.rs
++++ b/src/crates/concat/src/panes/start.rs
+@@ -308,6 +308,7 @@ impl StartPane {
+                 crate::host::pick_folder_then(
+                     title,
+                     current,
++                    false,
+                     |studio, _, _, folder| {
+                         studio.handle(crate::panes::Msg::Start(StartMsg::FolderChosen(
+                             folder.to_string_lossy().into_owned(),
+@@ -327,6 +328,7 @@ impl StartPane {
+                 crate::host::pick_folder_then(
+                     title,
+                     drafts,
++                    true,
+                     |studio, _, _, folder| {
+                         studio.handle(crate::panes::Msg::Start(StartMsg::OpenChosen(folder)));
+                     },
+@@ -487,6 +489,7 @@ impl StartPane {
+         crate::host::pick_folder_then(
+             title,
+             current,
++            true,
+             |studio, _, _, folder| {
+                 studio.handle(crate::panes::Msg::Start(StartMsg::OpenChosen(folder)));
+             },
+diff --git a/src/crates/concat/src/platform.rs b/src/crates/concat/src/platform.rs
+index 0e20900..ec26c5c 100644
+--- a/src/crates/concat/src/platform.rs
++++ b/src/crates/concat/src/platform.rs
+@@ -914,7 +914,7 @@ pub fn install_file_picker(picker: FilePicker) {
+ /// shell; see [`pick_folder_async`].
+ #[cfg(target_os = "android")]
+ pub type FolderPicker =
+-    Box<dyn Fn(&str, &str, Box<dyn FnOnce(Option<PathBuf>) + Send>) + Send + Sync>;
++    Box<dyn Fn(bool, Box<dyn FnOnce(Option<PathBuf>) + Send>) + Send + Sync>;
+ 
+ #[cfg(target_os = "android")]
+ static FOLDER_PICKER: std::sync::OnceLock<FolderPicker> = std::sync::OnceLock::new();
+@@ -933,18 +933,21 @@ pub fn install_folder_picker(picker: FolderPicker) {
+ pub fn pick_folder_async(
+     title: &str,
+     start: &str,
++    require_project: bool,
+     on_picked: impl FnOnce(Option<PathBuf>) + Send + 'static,
+ ) {
+     #[cfg(target_os = "android")]
+     {
++        let _ = (title, start);
+         if let Some(picker) = FOLDER_PICKER.get() {
+-            picker(title, start, Box::new(on_picked));
++            picker(require_project, Box::new(on_picked));
+         } else {
+             log::warn!("open: no folder picker is installed; nothing was chosen");
+         }
+     }
+     #[cfg(not(target_os = "android"))]
+     {
++        let _ = require_project;
+         if let Some(path) = pick_folder(title, start) {
+             on_picked(Some(path));
+         }
+diff --git a/src/crates/concat/src/studio.rs b/src/crates/concat/src/studio.rs
+index f620007..056cb99 100644
+--- a/src/crates/concat/src/studio.rs
++++ b/src/crates/concat/src/studio.rs
+@@ -3085,7 +3085,10 @@ impl Studio {
+             .and_then(Dock::from_saved)
+             .unwrap_or_else(crate::dock::compact_dock);
+         let mut start = crate::panes::start::StartPane::default();
+-        if let Some(location) = prefs.project_location() {
++        // Older tablet builds remembered the picker's private working copy as a parent.
++        if !cfg!(target_os = "android")
++            && let Some(location) = prefs.project_location()
++        {
+             start.location = location.to_owned();
+         }
+         // The remembered log level, unless this run's environment named
+diff --git a/src/crates/concat/src/studio/project_files.rs b/src/crates/concat/src/studio/project_files.rs
+index 1349a3e..a04e705 100644
+--- a/src/crates/concat/src/studio/project_files.rs
++++ b/src/crates/concat/src/studio/project_files.rs
+@@ -165,6 +165,7 @@ impl Studio {
+                     .prefs
+                     .export_folders
+                     .get(&info.path)
++                    .filter(|_| !cfg!(target_os = "android"))
+                     .filter(|folder| std::path::Path::new(folder.as_str()).is_dir())
+                     .cloned()
+                     .unwrap_or_else(|| info.path.clone());
+diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
+index f8977b6..b2d8c0f 100644
+--- a/src/crates/concat/ui/app.slint
++++ b/src/crates/concat/ui/app.slint
+@@ -967,7 +967,8 @@ export component App inherits Window {
+         width: root.width;
+         height: root.height - root.sheets-top;
+         data: root.start;
+-        phone: root.phone;
++        // Android picks a project tree on Save, not a filesystem parent on Create.
++        phone: root.phone || root.project-folders;
+         aspects: root.start-aspects;
+         sizes: root.start-sizes;
+         rates: root.start-rates;
+@@ -996,7 +997,8 @@ export component App inherits Window {
+         y: root.sheets-top;
+         width: root.width;
+         height: root.height - root.sheets-top;
+-        phone: root.phone;
++        // Android publishes to MediaStore even in the desktop workspace.
++        phone: root.phone || root.project-folders;
+         data: root.export;
+         preview-frame: Editor.preview-frame;
+         playhead: Editor.playhead;

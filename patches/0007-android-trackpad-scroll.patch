@@ -1,0 +1,112 @@
+diff --git a/src/crates/concat/ui/timeline/lanes.slint b/src/crates/concat/ui/timeline/lanes.slint
+index 83ecb7f..4e63a79 100644
+--- a/src/crates/concat/ui/timeline/lanes.slint
++++ b/src/crates/concat/ui/timeline/lanes.slint
+@@ -1638,7 +1638,8 @@ export component Lanes inherits Rectangle {
+             // Hand tool: any wheel pans time, no modifier needed.
+             if (root.pan-mode) {
+                 root.scrolled(Math.max(0, root.scroll-left
+-                    - event.delta-y / root.px-per-second));
++                    - (Math.abs(event.delta-x) > Math.abs(event.delta-y) ? event.delta-x : event.delta-y)
++                        / root.px-per-second));
+                 return EventResult.accept;
+             }
+             if (event.modifiers.control || event.modifiers.meta) {
+diff --git a/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs b/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs
+index fb31f0c..f704d25 100644
+--- a/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs
++++ b/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs
+@@ -1,7 +1,7 @@
+ // Copyright © SixtyFPS GmbH <info@slint.dev>
+ // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+ 
+-// Concat: one change from the published 1.18.1, marked `Concat:` below. A
++// Concat: scroll handling added to the published 1.18.1. A
+ // mouse wheel's or a trackpad's scroll (`MotionAction::Scroll`) reached a
+ // `todo!()`, and the panic ended the activity on the first turn of the
+ // wheel (jub0t/concat#800). It is dispatched as Slint's own
+@@ -13,7 +13,7 @@
+ use super::*;
+ use crate::javahelper::{JavaHelper, print_jni_error};
+ use android_activity::input::{
+-    Axis, ButtonState, InputEvent, KeyAction, Keycode, MotionAction, MotionEvent,
++    Axis, ButtonState, InputEvent, KeyAction, Keycode, MotionAction, MotionEvent, Source,
+ };
+ use android_activity::{InputStatus, MainEvent, PollEvent};
+ use i_slint_core::SharedString;
+@@ -56,6 +56,8 @@ pub struct AndroidWindowAdapter {
+ 
+     long_press: RefCell<Option<LongPressDetection>>,
+     last_pressed_state: Cell<ButtonState>,
++    // Device, fixed cursor position and last synthetic finger position.
++    trackpad_scroll: Cell<Option<(i32, LogicalPosition, LogicalPosition)>>,
+ }
+ 
+ impl WindowAdapter for AndroidWindowAdapter {
+@@ -201,6 +203,7 @@ impl AndroidWindowAdapter {
+             show_cursor_handles: Cell::new(false),
+             long_press: RefCell::default(),
+             last_pressed_state: Cell::new(ButtonState(0)),
++            trackpad_scroll: Cell::new(None),
+         })
+     }
+ 
+@@ -255,6 +258,7 @@ impl AndroidWindowAdapter {
+                 self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(true))?;
+             }
+             PollEvent::Main(MainEvent::LostFocus) => {
++                self.trackpad_scroll.set(None);
+                 self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(false))?;
+             }
+             PollEvent::Main(MainEvent::ConfigChanged { .. }) => {
+@@ -303,6 +307,50 @@ impl AndroidWindowAdapter {
+                 InputEvent::MotionEvent(motion_event) => {
+                     let offset = self.offset.get();
+                     let scale = self.window.scale_factor();
++                    // Concat: Android's GestureConverter marks a two-finger scroll
++                    // as a generated mouse drag. Even its DOWN must not reach
++                    // Touch: it would seek, select a clip or start a long press.
++                    if matches!(motion_event.source(), Source::Mouse | Source::Touchpad) {
++                        const FLAG_IS_GENERATED_GESTURE: u32 = 0x8;
++                        let device = motion_event.device_id();
++                        let action = motion_event.action();
++                        if action == MotionAction::Down {
++                            self.trackpad_scroll.set(None);
++                            if motion_event.flags().0 & FLAG_IS_GENERATED_GESTURE != 0
++                                && motion_event.button_state().0 == 0
++                            {
++                                let at = position_for_event(motion_event, offset, scale);
++                                self.trackpad_scroll.set(Some((device, at, at)));
++                                return InputStatus::Handled;
++                            }
++                        }
++                        if let Some((id, position, last)) = self.trackpad_scroll.get()
++                            && id == device
++                        {
++                            match action {
++                                MotionAction::Move => {
++                                    // Cumulative positions include batched samples.
++                                    // Keep hit testing at the original cursor.
++                                    let at = position_for_event(motion_event, offset, scale);
++                                    self.trackpad_scroll.set(Some((id, position, at)));
++                                    result = self
++                                        .window
++                                        .dispatch_event_with_result(WindowEvent::PointerScrolled {
++                                            position,
++                                            delta_x: at.x - last.x,
++                                            delta_y: at.y - last.y,
++                                        })
++                                        .map(|_| ());
++                                    return InputStatus::Handled;
++                                }
++                                MotionAction::Up | MotionAction::Cancel | MotionAction::Outside => {
++                                    self.trackpad_scroll.set(None);
++                                    return InputStatus::Handled;
++                                }
++                                _ => {}
++                            }
++                        }
++                    }
+                     let touch_pos = |p: &android_activity::input::Pointer<'_>| {
+                         i_slint_core::lengths::logical_point_from_api(pointer_logical_position(
+                             p.x(),

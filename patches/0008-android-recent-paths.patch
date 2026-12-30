@@ -1,0 +1,29 @@
+diff --git a/src/crates/concat-host/src/projects.rs b/src/crates/concat-host/src/projects.rs
+index f8c09a5..99d6930 100644
+--- a/src/crates/concat-host/src/projects.rs
++++ b/src/crates/concat-host/src/projects.rs
+@@ -625,7 +625,10 @@ fn same_path(left: &str, right: &str) -> bool {
+         };
+         path.trim_end_matches(['/', '\\']).to_owned()
+     }
++    // Android's picker can return /data/user/0 on first open and /data/data thereafter.
+     spelled(left).eq_ignore_ascii_case(&spelled(right))
++        || (cfg!(target_os = "android")
++            && project_key(Path::new(left)) == project_key(Path::new(right)))
+ }
+ 
+ /// Turns a project name into something a filesystem will accept. Also used
+@@ -813,6 +816,13 @@ mod tests {
+         assert!(same_path("/work/film/", "/work/film"));
+     }
+ 
++    #[cfg(target_os = "android")]
++    #[test]
++    fn recent_paths_resolve_android_aliases() {
++        let dir = std::env::current_dir().unwrap();
++        assert!(same_path(".", &dir.to_string_lossy()));
++    }
++
+     #[cfg(windows)]
+     #[test]
+     fn either_slash_names_the_same_folder_on_windows() {

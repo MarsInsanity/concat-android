@@ -1,0 +1,117 @@
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -238,8 +238,12 @@
+     Start,
+     /// [`smoke_export`]: a project of this clip, exported.
+     Export(std::path::PathBuf),
+ }
+ 
++fn clip_in_band(start: f64, duration: f64, lo: f32, hi: f32, locked: bool) -> bool {
++    (start + duration) as f32 >= lo && start as f32 <= hi && !locked
++}
++
+ /// Runs one way out of the open project, in the order that keeps the work
+ /// safe: `close` writes the project and lets its session go, and `leave` -
+ /// hiding the window, quitting the loop, starting a replacement build - runs
+@@ -955,6 +955,30 @@
+ 
+     let editor = app.global::<Editor>();
+ 
++    app.global::<RangeFeedback>().on_count(|lo: f32, hi: f32| -> i32 {
++        let mut count = 0;
++        Shell::with(|shell, _| {
++            let Ok(studio) = shell.studio.try_borrow() else {
++                return;
++            };
++            count = studio
++                .timeline()
++                .clips
++                .iter()
++                .filter(|clip| {
++                    clip_in_band(
++                        clip.start,
++                        clip.duration,
++                        lo,
++                        hi,
++                        studio.locked(&clip.track_id),
++                    )
++                })
++                .count() as i32;
++        });
++        count
++    });
++
+     // ── the launch screen ──
+     app.on_start_compose(on_window!(|state| {
+         state.handle(Msg::Start(StartMsg::Compose));
+@@ -1475,9 +1503,13 @@
+                     let row = state.row_of(&clip.track_id);
+                     row >= from_row
+                         && row <= to_row
+-                        && (clip.start + clip.duration) as f32 >= from
+-                        && clip.start as f32 <= to
+-                        && !state.locked(&clip.track_id)
++                        && clip_in_band(
++                            clip.start,
++                            clip.duration,
++                            from,
++                            to,
++                            state.locked(&clip.track_id),
++                        )
+                 })
+                 .map(|clip| clip.id.clone())
+                 .collect();
+@@ -3440,4 +3468,4 @@
+ mod tests {
+-    use super::close_window;
++    use super::{clip_in_band, close_window};
+     use std::cell::{Cell, RefCell};
+     use std::path::Path;
+@@ -3649,5 +3677,14 @@
+         );
+         assert!(outcome.is_err());
+         assert!(!relaunched.get(), "nothing is relaunched on a failed save");
+     }
++
++    #[test]
++    fn band_overlap_matches_selection_boundaries() {
++        assert!(clip_in_band(0.0, 1.0, 1.0, 2.0, false));
++        assert!(clip_in_band(1.0, 1.0, 0.0, 1.0, false));
++        assert!(!clip_in_band(0.0, 1.0, 1.01, 2.0, false));
++        assert!(!clip_in_band(2.0, 1.0, 0.0, 1.0, false));
++        assert!(!clip_in_band(0.5, 1.0, 0.0, 2.0, true));
++    }
+ }
+diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
+--- a/src/crates/concat/ui/app.slint
++++ b/src/crates/concat/ui/app.slint
+@@ -17,7 +17,7 @@
+ import "../../concat-text/fonts/HankenGrotesk-Italic.ttf";
+ 
+ import { Theme } from "theme/theme.slint";
+-import { Bezier, Curves, Fmt, Focus, Payload } from "util.slint";
++import { Bezier, Curves, Fmt, Focus, Payload, RangeFeedback } from "util.slint";
+ import { EffectData } from "demo/effects-panel.slint";
+ import {
+     MediaFilter,
+@@ -116,6 +116,7 @@
+ export {
+     Curves,
+     Fmt,
++    RangeFeedback,
+     Focus,
+     Payload,
+     Theme,
+diff --git a/src/crates/concat/ui/util.slint b/src/crates/concat/ui/util.slint
+--- a/src/crates/concat/ui/util.slint
++++ b/src/crates/concat/ui/util.slint
+@@ -160,3 +160,8 @@
+ export global Focus {
+     callback release();
+ }
++
++export global RangeFeedback {
++    callback armed();
++    callback count(lo: float, hi: float) -> int;
++}

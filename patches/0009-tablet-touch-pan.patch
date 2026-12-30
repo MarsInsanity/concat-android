@@ -1,0 +1,199 @@
+diff --git a/src/crates/concat/ui/timeline/lanes.slint b/src/crates/concat/ui/timeline/lanes.slint
+index 4e63a79..b1687ee 100644
+--- a/src/crates/concat/ui/timeline/lanes.slint
++++ b/src/crates/concat/ui/timeline/lanes.slint
+@@ -164,7 +164,7 @@ component Clip inherits Rectangle {
+     /// along the cut scrubs, one down the stack scrolls it.
+     callback finger-pressed(x: length, y: length, id: int);
+     callback finger-swiped(x: length, y: length);
+-    callback finger-let-go(id: int) -> bool;
++    callback finger-let-go(id: int, cancelled: bool) -> bool;
+     /// A press with the split tool: cut here, `x` into the clip.
+     callback split-at(x: length);
+     /// The volume line dragged to `gain` - linear, 1 being unity, 2 the
+@@ -670,7 +670,12 @@ component Clip inherits Rectangle {
+                     self.lifted = false;
+                     root.finger-pressed(self.origin-x, self.origin-y, event.touch-finger-id);
+                     hold.running = false;
+-                    hold.running = true;
++                    // The clip's own 400 ms hold moves it on a phone or an
++                    // already-selected clip. On an unselected tablet clip the
++                    // lanes' 1 s hold must stay free to arm a scrub instead.
++                    if (root.finger || root.item.selected) {
++                        hold.running = true;
++                    }
+                     return;
+                 }
+                 self.held = false;
+@@ -684,7 +689,8 @@ component Clip inherits Rectangle {
+                     if (self.lifted) {
+                         self.lifted = false;
+                         root.released();
+-                    } else if (root.finger-let-go(event.touch-finger-id)
++                    } else if (root.finger-let-go(event.touch-finger-id,
++                            event.kind == PointerEventKind.cancel)
+                         && event.kind == PointerEventKind.up) {
+                         // A tap: selected, and nothing moved.
+                         root.pressed(false, -1);
+@@ -1467,7 +1473,9 @@ export component Lanes inherits Rectangle {
+     // Which way a press went is decided once it has travelled far enough to
+     // say, and then held: a drag that wanders a little does not change jobs
+     // halfway. 0 is undecided - a tap, if it lets go like that - 1 is along
+-    // the cut, 2 is down the stack.
++    // the cut, 2 is down the stack, 3 is the cut panning under the finger.
++    // A phone's finger scrubs at once. On the desktop shell a touch pans
++    // time or tracks at once, and only a stationary hold arms a scrub.
+     property <int> finger-axis;
+     /// The playhead when the finger landed: what the drag is measured from,
+     /// so a view that has moved since does not double the distance.
+@@ -1477,6 +1485,24 @@ export component Lanes inherits Rectangle {
+     property <length> finger-last-y;
+     /// Which finger it is, as Slint numbers them; see `finger-up`.
+     property <int> finger-id;
++    /// Where the view was when the finger landed: a pan is measured from
++    /// this fixed origin, not from the view each report has already moved.
++    property <float> finger-scroll;
++    property <bool> finger-active;
++    property <bool> finger-hold-armed;
++
++    // A stationary finger on the desktop shell arms scrubbing after a beat.
++    // Movement past the slop, a clip's own long press, or a release cancels it.
++    finger-hold := Timer {
++        interval: 1s;
++        running: false;
++        triggered => {
++            self.running = false;
++            if (root.finger-active && root.finger-axis == 0 && !root.finger) {
++                root.finger-hold-armed = true;
++            }
++        }
++    }
+ 
+     function finger-down(x: length, y: length, id: int) {
+         root.finger-held();
+@@ -1486,18 +1512,30 @@ export component Lanes inherits Rectangle {
+         root.finger-x = x;
+         root.finger-y = y;
+         root.finger-last-y = y;
++        root.finger-scroll = root.scroll-left;
++        root.finger-active = true;
++        root.finger-hold-armed = false;
++        finger-hold.running = false;
++        if (!root.finger) {
++            finger-hold.running = true;
++        }
+     }
+     /// The finger is at (`x`, `y`) now. `down-too` allows the vertical
+     /// job: the floor scrolls the stack, the ruler does not.
+     function finger-moved(x: length, y: length, down-too: bool) {
++        if (!root.finger-active) { return; }
+         if (root.finger-axis == 0) {
+             // Android's touch slop: 8 dp, which Slint's logical pixels
+             // are on a phone.
+             if (Math.abs(x - root.finger-x) > 8px) {
+-                root.finger-axis = 1;
++                root.finger-axis = root.finger || root.finger-hold-armed ? 1 : 3;
+             } else if (down-too && Math.abs(y - root.finger-y) > 8px) {
+                 root.finger-axis = 2;
+             }
++            if (root.finger-axis != 0) {
++                finger-hold.running = false;
++                root.finger-hold-armed = false;
++            }
+         }
+         if (root.finger-axis == 1) {
+             // The cut follows the finger: dragging it right brings earlier
+@@ -1510,24 +1548,31 @@ export component Lanes inherits Rectangle {
+             // distance it travelled upward, not the reverse.
+             root.track-scrolled(y - root.finger-last-y);
+             root.finger-last-y = y;
++        } else if (root.finger-axis == 3) {
++            // The desktop timeline pans under a finger rather than seeking.
++            root.scrolled(Math.max(0,
++                root.finger-scroll - (x - root.finger-x) / root.px-per-second));
+         }
+     }
+     /// The surface the finger pressed has been let go of, by finger `id`;
+     /// true when that was a tap. A drag along the cut is thrown, and the
+-    /// lanes glide on from where it let go.
++    /// lanes glide on from where it let go. `cancelled` ends the gesture
++    /// without a tap or a throw.
+     ///
+     /// A second finger landing lets go of the first too: Slint releases
+     /// the first so a pinch can begin, and numbers that release with the
+     /// second finger's id - which is how it is told from a real lift, and
+     /// why it is neither a tap nor a throw.
+-    function finger-up(id: int) -> bool {
+-        if (id != root.finger-id) {
+-            return false;
+-        }
+-        if (root.finger-axis == 1) {
++    function finger-up(id: int, cancelled: bool) -> bool {
++        let valid = root.finger-active && id == root.finger-id && !cancelled;
++        let tap = valid && root.finger-axis == 0 && !root.finger-hold-armed;
++        finger-hold.running = false;
++        root.finger-hold-armed = false;
++        root.finger-active = false;
++        if (root.finger-axis == 1 && valid) {
+             root.finger-lifted();
+         }
+-        return root.finger-axis == 0;
++        return tap;
+     }
+ 
+     // ── scrolling at the edge ─────────────────────────────────────────
+@@ -1619,6 +1664,9 @@ export component Lanes inherits Rectangle {
+ 
+         started => {
+             self.last-scale = 1;
++            finger-hold.running = false;
++            root.finger-hold-armed = false;
++            root.finger-active = false;
+             if (root.finger) {
+                 root.finger-held();
+             }
+@@ -1773,8 +1821,10 @@ export component Lanes inherits Rectangle {
+                             root.stack-y(Math.min(self.from-y, self.to-y)),
+                             root.stack-y(Math.max(self.from-y, self.to-y)),
+                             self.additive);
+-                    } else if (self.finger-gesture && event.kind == PointerEventKind.up
+-                        && root.finger-up(event.touch-finger-id)) {
++                    } else if (self.finger-gesture
++                        && root.finger-up(event.touch-finger-id,
++                            event.kind == PointerEventKind.cancel)
++                        && event.kind == PointerEventKind.up) {
+                         // A tap on an empty lane: the playhead goes there,
+                         // and the empty band a press that never moved would
+                         // have closed clears the selection.
+@@ -1833,6 +1883,10 @@ export component Lanes inherits Rectangle {
+             // clip by the last drag's distance.
+             // https://github.com/jub0t/Concat/issues/247
+             pressed(additive, edge) => {
++                // The clip's own 400 ms hold lifts it to move; it wins over
++                // the lanes' 1 s scrub hold on a clip.
++                finger-hold.running = false;
++                root.finger-hold-armed = false;
+                 if (root.finger) {
+                     root.finger-held();
+                 }
+@@ -1847,7 +1901,7 @@ export component Lanes inherits Rectangle {
+             }
+             finger-pressed(x, y, id) => { root.finger-down(x, y, id); }
+             finger-swiped(x, y) => { root.finger-moved(x, y, true); }
+-            finger-let-go(id) => { return root.finger-up(id); }
++            finger-let-go(id, cancelled) => { return root.finger-up(id, cancelled); }
+             volume-dragged(gain) => { root.clip-volume(entry.id, gain); }
+             fade-dragged(out, seconds) => { root.clip-fade(entry.id, out, seconds); }
+             // The clip reports its delta from the press; a view that has
+@@ -2066,8 +2120,9 @@ export component Lanes inherits Rectangle {
+                             root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id);
+                         } else if (event.kind == PointerEventKind.up
+                             || event.kind == PointerEventKind.cancel) {
+-                            if (event.kind == PointerEventKind.up
+-                                && root.finger-up(event.touch-finger-id)) {
++                            if (root.finger-up(event.touch-finger-id,
++                                event.kind == PointerEventKind.cancel)
++                                && event.kind == PointerEventKind.up) {
+                                 root.scrubbed(Math.max(0, root.seconds-at(self.mouse-x)));
+                             }
+                             self.finger-gesture = false;

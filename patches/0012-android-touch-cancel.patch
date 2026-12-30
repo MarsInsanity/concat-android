@@ -1,0 +1,26 @@
+diff --git a/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs b/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs
+--- a/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs
++++ b/src/patches/i-slint-backend-android-activity/androidwindowadapter.rs
+@@ -485,6 +485,10 @@
+                         MotionAction::Cancel | MotionAction::Outside => {
+                             self.long_press.take();
++                            // Concat: Slint maps Cancelled to Released+Exit, and
++                            // Released clears the grab, so exit first delivers
++                            // Cancel to the grabbed area instead of a committing Up.
++                            self.window.dispatch_event(WindowEvent::PointerExited);
+                             for p in motion_event.pointers() {
+                                 self.window.dispatch_event(WindowEvent::internal(
+                                     InternalEvent::Touch {
+                                         id: p.pointer_id(),
+diff --git a/src/crates/concat/ui/timeline/lanes.slint b/src/crates/concat/ui/timeline/lanes.slint
+--- a/src/crates/concat/ui/timeline/lanes.slint
++++ b/src/crates/concat/ui/timeline/lanes.slint
+@@ -2228,6 +2228,7 @@
+                 }
+                 pointer-event(event) => {
+-                    if (root.finger || event.touch-finger-id != 0) {
++                    if (root.finger || event.touch-finger-id != 0
++                        || (self.finger-gesture && event.kind == PointerEventKind.cancel)) {
+                         // The ruler slides with the lanes under a finger;
+                         // a tap on it goes to the instant tapped.
+                         if (event.kind == PointerEventKind.down) {

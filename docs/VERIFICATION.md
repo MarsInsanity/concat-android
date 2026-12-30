@@ -1,6 +1,97 @@
 # Verification record
 
-All timestamps are from the reference build on 2026-12-28 (UTC), on Ubuntu 24.04
+## Physical tablet (local builds, 2026-12-29)
+
+Xiaomi Pad 8, Android 17 (API 37), arm64, Adreno 825, 3200×2136 at 440 dpi
+(smallest width 777 dp). Tests used ADB touch, keyboard and mouse-wheel
+events on hardware, not a physical trackpad. Updates were installed in place.
+
+With patches 0001–0003 (the phone build below):
+
+- Imported a generated eight-second H.264/AAC clip, dragged it from the bin
+  onto the timeline, played and paused it. Checked scrolling over the
+  timeline, properties and media tabs. The gestures left the manifest unchanged.
+- Split at 2.75 s, undid and redid the split. Closed before the autosave
+  delay and compared the local manifest with the Documents copy. Both
+  contained two clips. Reopened through the folder picker after a cold start.
+- Decoded the hardware-encoded exports: 192 frames of 1280×720 video at
+  24 fps with non-silent 48 kHz stereo AAC, and 72 frames of a separate
+  three-second title project with the edited title visible.
+
+With patches 0001–0005 (arm64 APK SHA-256
+`0d155da44273dff1ce924d1aec324c7c970f00607df1fab26d3e6b7e972ecd3c`):
+
+- Open rejected an empty folder previously used as the New Project
+  location. The legacy two-title project under its private copy still
+  opened from Recents. A new project went into the app's `files/Concat/`
+  directory, not the old private copy.
+- Opened Auto Captions from Text, entered a script, chose centre placement
+  and added a caption. The sheet fit on screen. Save to a new Documents
+  folder produced a byte-identical manifest. Export showed Movies/Concat
+  instead of desktop paths. Decoded all 24 frames of the hardware H.264
+  export (1280×720) and checked the centred text.
+- Opened a new 16-clip, four-track folder twice through the picker. Both
+  opens used the same working directory. Playback crossed cuts; the log
+  reported 425 frames shown, 11 skipped, 0 repeated and a 126 ms worst wait.
+
+Back and preview regression (0006): Edit a title and press Back. The old
+build closed the project and subsequent previews could stay black until a
+process restart. Check focus, close and reopen the title, then switch to
+video in the same process and check the picture, not just the playhead.
+
+Trackpad regression (0007): Android can send a two-finger swipe as a
+buttonless `SOURCE_MOUSE` down/move/up sequence with a finger tool,
+`CLASSIFICATION_TWO_FINGER_SWIPE` and generated-gesture flag `0x8`.
+`adb shell input ... scroll` alone does not reproduce this. On 0001–0003,
+replaying a 120-pixel left swipe over an empty lane changed the paused
+timecode from `00:00:13:21` to `00:00:16:02` without moving the ruler.
+
+1. Repeat over a lane and a clip. The ruler and clips should move together,
+   with the timecode, selection and saved manifest unchanged.
+2. Swipe vertically over a stack taller than the viewport. Only the stack
+   should scroll. In Hand mode, either axis should pan the ruler instead.
+3. Cancel a swipe, then tap the ruler. The tap should still seek.
+
+Recents regression (0008): first opening a new Documents project used
+`/data/user/0/…/Opened/<id>`, then reopening through the picker used
+`/data/data/…/Opened/<id>`. The two paths showed as two cards on 0001–0005.
+Reopen the project and check for a single card after closing it.
+
+## Phone project folders (unreleased, 2026-12-29)
+
+Physical OnePlus Nord N200 5G, Android 12, 1080×2400, Adreno 619. The
+published `v0.2.12-android.3` arm64 APK exported a three-second title
+(72 frames, 1920×1080, 24 fps, `h264_mediacodec`) but the portrait UI had
+no Open or Save controls.
+
+Applied patches 0001–0003 to the pinned commit in a clean Git index and
+compared it with the build checkout. The local arm64 APK (99,058,568 bytes,
+SHA-256 `90671cd2fa2a15b665b79a9a4ab52f6fc1500216281dcf530d437fb36208ff73`)
+verified with the development certificate (v2/v3). Installing it over the
+previous build preserved the test project. To repeat the checks:
+
+1. Open a recent one-title project. Tap the disk icon and choose a disposable
+   folder containing a different `concat.json`. Confirm the error and verify
+   the existing file's SHA-256 is unchanged.
+2. Save to an empty folder in Documents. Compare its `concat.json` with the
+   one under `Android/data/com.marsinsanity.notcat/files/Concat/<project>/`.
+3. Add a second title and immediately close the project. Both taps completed
+   in 323 ms, before the 1.5 s autosave delay. Both manifests were identical
+   (6,033 bytes) and contained both titles.
+4. Cold-start the app and use the welcome screen's folder icon to reopen the
+   same folder. Both titles returned. Add a third title, let autosave run,
+   then undo. The original local and external manifests matched after each
+   change. Explicit Save reused the folder without another picker.
+5. Import the previously exported MP4 and add it to the timeline. Both
+   manifests matched with two titles and the video clip. Only the manifest
+   is mirrored, not the video.
+
+The updated build was not tested for export completion, tablet layout or
+third-party storage providers. The following records describe earlier builds.
+
+## Reference environment
+
+The reference build on 2026-12-28 (UTC) used Ubuntu 24.04
 under WSL2 on a Windows host, with Android SDK build-tools 35.0.0, NDK
 27.2.12479018 and Rust 1.93.1. The emulator is Android 15 (API 35),
 `google_apis`, x86_64, 1080×2400 at 420 dpi, with KVM acceleration and

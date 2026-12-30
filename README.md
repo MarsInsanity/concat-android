@@ -22,8 +22,7 @@ enough to rebase when upstream moves.
 | Artifact | What was checked |
 |---|---|
 | **x86_64 emulator APK** | Built from the pinned upstream Slint shell plus the tablet desktop and interaction-fix patches. The tablet desktop patch was checked at phone size (1080×2400) and tablet size (2560×1600, 320 dpi) on Android 15 (API 35). On the tablet, the interaction-fix build verified Open Project and Save through the system folder picker, reopening after a force-stop, immediate drag-and-drop of a freshly imported asset, finger and wheel scrolling of the timeline, media tabs and asset properties, and horizontal swiping of the media tab strip. The smoke build also imported an upstream video fixture and exported a 1080p H.264 MP4 using MediaCodec. |
-| **arm64-v8a APK** | Shipping build for physical phones and tablets; see [Verification](docs/VERIFICATION.md) for the artifact hash and current status. Runtime checks were performed on x86_64; physical arm64 hardware was not available. |
-| **Physical devices** | Not tested yet. The emulator runs SwiftShader software rendering, so GPU performance and device-specific behavior are unmeasured. |
+| **arm64-v8a APK** | On a OnePlus Nord N200 5G (Android 12), the published `android.3` build exported a 1080p title. A local build through patch 0003 passed phone Open, Save, autosave, quick-close, overwrite protection and media import checks. On a Xiaomi Pad 8 (Android 17), that local build ran the desktop editor and exported 720p video with audio and a separate title project. See [Verification](docs/VERIFICATION.md). |
 
 ### Screenshots from the x86_64 emulator
 
@@ -67,14 +66,41 @@ fixes the tablet interaction problems found after the desktop-mode release:
 - **Freshly imported media** is assigned a media-bin row immediately, so a new
   card can be dragged straight onto the timeline without double-clicking it
   first.
-- **Timeline scrolling** works with a finger and with a mouse wheel or
-  trackpad. A vertical finger drag on an empty lane or on a clip scrolls the
+- **Timeline scrolling** works with a finger and with wheel events from a
+  mouse or trackpad. A vertical finger drag on an empty lane or on a clip scrolls the
   tracks instead of drawing a selection band or moving the clip.
 - **Media, audio, text, stickers and other vertical panes** use native
   flickable scrolling for touch and wheel/trackpad input, and the media tab
   strip can be swiped horizontally.
 - **Asset properties** scroll with a finger and with a mouse wheel or
   trackpad.
+
+The unreleased [`0003-phone-project-folders.patch`](patches/0003-phone-project-folders.patch)
+adds **Open Project** (folder icon on the welcome screen) and **Save**
+(disk icon beside Settings) to the Android phone layout. For the first Save,
+choose a new folder. A folder containing a project must be opened instead.
+After that, autosave and closing with pending edits update the same manifest.
+Opening the folder again reuses its local working copy, not a fresh import.
+
+Unreleased patches 0004–0006 keep the desktop tablet layout but use Android
+storage: new projects start in app storage, Save chooses a project folder,
+and exports appear in Movies/Concat. Auto Captions opens in a separate tool
+sheet. Back leaves a focused text field before closing the project, and
+switching projects resets any cancelled preview work.
+
+Unreleased patch 0007 handles trackpads that Android reports as gestures
+instead of wheel events. Swipe horizontally with two fingers to pan time
+or vertically to scroll tracks without seeking. With the Hand tool, both
+directions pan time.
+
+On tablets (patches 0009–0011), drag with one finger to pan time or
+scroll tracks. Tap the ruler or an empty lane to seek; tap a clip to
+select it. Drag the green playhead line directly to scrub (0010). Hold
+still for one second on the ruler, an empty lane or an unselected clip,
+then drag to highlight overlapping clips across unlocked tracks — a clip
+selection, not a time-export range — and adjust either end with the ruler
+grips (0011). To move a clip, tap to select it first, then hold-drag its
+body; pinch zooms. Patch 0009's hold gesture is superseded by 0010–0011.
 
 Verified on the Android 15 tablet emulator:
 
@@ -205,8 +231,12 @@ For a physical phone or tablet, install a normal (non-smoke) arm64 APK:
 
 ```bash
 adb install -r dist/Concat-0.2.12-arm64-v8a.apk
-adb shell am start -n app.concat.editor/android.app.NativeActivity
+adb shell am start -n com.marsinsanity.notcat/android.app.NativeActivity
 ```
+
+The package ID `com.marsinsanity.notcat` installs separately from older
+`app.concat.editor` builds. Back up old private projects before uninstalling
+the old app.
 
 ## Upstream strategy and maintenance
 
@@ -263,10 +293,9 @@ UI and is outside this port's goal.
 - Launch, the desktop project/editor UI, project persistence shown by the
   recent-projects list, media-import plumbing and a real hardware-encoded export
   were exercised. That is not a full manual test of every editor feature.
-- Tablet desktop mode was exercised on an x86_64 tablet emulator: welcome,
-  creating a project through the desktop sheet, the full editor, the File menu,
-  and switching the same emulator between tablet and phone display sizes. The
-  arm64 release was verified statically, not on physical tablet hardware.
+- Tablet desktop mode was exercised on an x86_64 tablet emulator and on a
+  physical Xiaomi Pad 8. The tablet hardware checks used local arm64 builds,
+  not the published release.
 - Open Project and Save use Android's system folder picker and mirror the
   project manifest into the chosen document tree. Imported media stays in app
   storage and is referenced by absolute path; moving a project to another

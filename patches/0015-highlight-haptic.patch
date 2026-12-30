@@ -1,0 +1,114 @@
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -129,6 +129,27 @@
+ use studio::{ASPECTS, Models, OUTPUTS, RATES, SIZES, Studio};
+ use ui::*;
+ 
++/// Installs the Android highlight's haptic feedback; it runs on the window's thread.
++#[cfg(target_os = "android")]
++pub fn install_highlight_haptic(feedback: Box<dyn Fn()>) {
++    HIGHLIGHT_HAPTIC.with(|slot| *slot.borrow_mut() = Some(feedback));
++}
++
++#[cfg(target_os = "android")]
++thread_local! {
++    /// The highlight's feedback, when the phone installed one.
++    static HIGHLIGHT_HAPTIC: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
++}
++
++#[cfg(target_os = "android")]
++fn highlight_haptic() {
++    HIGHLIGHT_HAPTIC.with(|slot| {
++        if let Some(feedback) = slot.borrow().as_ref() {
++            feedback();
++        }
++    });
++}
++
+ /// Opens this run's log file and makes it where the app writes things down.
+ ///
+ /// Each entry point calls this before [`run`], because each knows where its
+@@ -1385,6 +1406,10 @@
+     editor.on_finger_lifted(on_lanes!(|state| {
+         state.finger_lifted();
+     }));
++    #[cfg(target_os = "android")]
++    app.global::<RangeFeedback>().on_armed(|| {
++        highlight_haptic();
++    });
+     editor.on_scrolled(on_lanes!(|state, seconds: f32| {
+         state.handle(Msg::Timeline(TimelineMsg::Scrolled(seconds)));
+     }));
+diff --git a/src/crates/concat-android/src/lib.rs b/src/crates/concat-android/src/lib.rs
+--- a/src/crates/concat-android/src/lib.rs
++++ b/src/crates/concat-android/src/lib.rs
+@@ -904,6 +904,33 @@
+     }
+ }
+ 
++/// The highlight's haptic feedback: a long, gentle pulse as a range's hold
++/// arms, so the hand knows it can let go.
++#[cfg(target_os = "android")]
++mod highlight_haptic {
++    use jni::{jni_sig, jni_str};
++    use slint::android::AndroidApp;
++
++    /// Hands the window's crate the phone's haptic feedback.
++    pub fn install(app: &AndroidApp) {
++        let app = app.clone();
++        concat::install_highlight_haptic(Box::new(move || {
++            let asked = super::java::with_class(&app, |env, activity, class| {
++                env.call_static_method(
++                    class,
++                    jni_str!("highlightHaptic"),
++                    jni_sig!("(Landroid/app/Activity;)V"),
++                    &[activity.into()],
++                )?;
++                Ok(())
++            });
++            if let Err(error) = asked {
++                log::warn!("highlight: could not play haptic feedback: {error}");
++            }
++        }));
++    }
++}
++
+ /// Called by the activity's native glue; the name is the contract.
+ #[cfg(target_os = "android")]
+ #[unsafe(no_mangle)]
+@@ -927,6 +954,7 @@ fn android_main(app: slint::android::AndroidApp) {
+     awake::install(&app);
+     log_file::install(&app);
+     display::install(&app);
++    highlight_haptic::install(&app);
+     #[cfg(feature = "smoke")]
+     if let Some(clip) = smoke_clip() {
+         if let Err(error) = concat::smoke_export(clip) {
+diff --git a/src/crates/concat-android/java/ConcatFiles.java b/src/crates/concat-android/java/ConcatFiles.java
+--- a/src/crates/concat-android/java/ConcatFiles.java
++++ b/src/crates/concat-android/java/ConcatFiles.java
+@@ -262,6 +262,23 @@ public class ConcatFiles extends Fragment {
+             }
+         });
+     }
++
++    /**
++     * A long, gentle pulse as a range's hold arms, so the hand knows it
++     * can let go. Posted to the window's thread like the screen flag; the
++     * plain constant leaves the phone's haptic setting in charge, and no
++     * permission is asked for.
++     */
++    public static void highlightHaptic(final Activity activity) {
++        activity.runOnUiThread(() -> {
++            try {
++                activity.getWindow().getDecorView().performHapticFeedback(
++                        android.view.HapticFeedbackConstants.LONG_PRESS);
++            } catch (RuntimeException error) {
++                Log.w(TAG, "highlight: haptic feedback failed", error);
++            }
++        });
++    }
+ 
+     /**
+      * Opens a web address in the browser, or in whichever app claims it -

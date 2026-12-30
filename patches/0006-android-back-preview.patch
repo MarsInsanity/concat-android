@@ -1,0 +1,105 @@
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+index 9eba56c..6d69e99 100644
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -2025,6 +2025,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+     // it; see Editor.blur. The chords that are also menu rows go through the
+     // menu's handler, so the key and the row cannot come apart.
+     editor.on_blur(|| Shell::with(|_, app| app.invoke_blur()));
++    #[cfg(target_os = "android")]
++    app.on_text_input_focused({
++        let weak = app.as_weak();
++        move || weak.upgrade().as_ref().is_some_and(typing)
++    });
+     // A field that is done being typed into - Enter, Escape - releases the
+     // focus the same way, rather than clearing it: a cleared focus is a
+     // window where no key reaches anything. See Focus in util.slint.
+diff --git a/src/crates/concat/src/panes/monitor.rs b/src/crates/concat/src/panes/monitor.rs
+index d20e6f3..ca05382 100644
+--- a/src/crates/concat/src/panes/monitor.rs
++++ b/src/crates/concat/src/panes/monitor.rs
+@@ -243,11 +243,21 @@ impl MonitorPane {
+                 self.quality.insert(id, (index.max(0) as usize).min(2));
+                 self.request(studio, Lane::Main);
+             }
+-            MonitorMsg::Opened => self.failed = false,
+-            MonitorMsg::Closed => self.image = slint::Image::default(),
++            MonitorMsg::Opened | MonitorMsg::Closed => {
++                // Old project jobs no longer deliver the callbacks that clear these flags.
++                self.reset_requests();
++            }
+         }
+     }
+ 
++    fn reset_requests(&mut self) {
++        *self = Self {
++            quality: std::mem::take(&mut self.quality),
++            told_slow: self.told_slow,
++            ..Self::default()
++        };
++    }
++
+     /// Puts a worker's frame on the monitor, or says once why it could not.
+     fn show(&mut self, result: Result<Picture, String>, spec: FrameSpec, studio: &mut Studio) {
+         let exact = result.as_ref().map_or(true, Picture::exact);
+@@ -461,6 +471,21 @@ fn missing_source(error: &str, media: &[MediaItem]) -> Option<String> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn switching_projects_does_not_wait_for_cancelled_frames() {
++        let mut pane = MonitorPane {
++            busy: true,
++            refining: true,
++            wanted: true,
++            inexact: true,
++            ..Default::default()
++        };
++        pane.quality.insert("TL1".into(), 2);
++        pane.reset_requests();
++        assert!(!pane.busy && !pane.refining && !pane.wanted && !pane.inexact);
++        assert_eq!(pane.quality["TL1"], 2);
++    }
++
+     fn media(path: &str) -> MediaItem {
+         MediaItem {
+             path: path.to_owned(),
+diff --git a/src/crates/concat/src/studio/project_files.rs b/src/crates/concat/src/studio/project_files.rs
+index a04e705..275eba5 100644
+--- a/src/crates/concat/src/studio/project_files.rs
++++ b/src/crates/concat/src/studio/project_files.rs
+@@ -148,6 +148,10 @@ impl Studio {
+                 self.relink = Default::default();
+                 self.unread_pending = None;
+                 crate::host::next_project_epoch();
++                // A cancelled painter cannot clear its in-flight flag.
++                self.titles_painting = false;
++                self.titles_tried = None;
++                self.title_blocks.clear();
+                 self.forget_art();
+                 self.art_failed.clear();
+                 self.art_stamp = None;
+diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
+index b2d8c0f..a411de9 100644
+--- a/src/crates/concat/ui/app.slint
++++ b/src/crates/concat/ui/app.slint
+@@ -517,6 +517,7 @@ export component App inherits Window {
+     callback voiceover-gain-changed(db: float);
+     callback voiceover-prompt-edited(text: string);
+     callback voiceover-prompt-speed-changed(index: int);
++    callback text-input-focused() -> bool;
+ 
+     /// Takes focus back from whatever field holds it. The keyboard scope is
+     /// where focus rests when nothing is being typed into, so giving it the
+@@ -658,6 +659,11 @@ export component App inherits Window {
+         // same callback. False lets the key go on up, so Escape still
+         // closes a popup and Tab still moves focus.
+         key-pressed(event) => {
++            // A hardware Back can reach the editor with the keyboard still up.
++            if (event.text == Key.Back && root.text-input-focused()) {
++                root.blur();
++                return accept;
++            }
+             // Escape closes the sheet on top, as its × does. A sheet busy
+             // with a job keeps itself - its × is gone then too - and the
+             // key is spent on it, not passed to the editor underneath.

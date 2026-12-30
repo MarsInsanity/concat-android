@@ -1,0 +1,441 @@
+diff --git a/src/crates/concat-android/java/ConcatFiles.java b/src/crates/concat-android/java/ConcatFiles.java
+index ea9db70..d6d2424 100644
+--- a/src/crates/concat-android/java/ConcatFiles.java
++++ b/src/crates/concat-android/java/ConcatFiles.java
+@@ -822,7 +822,7 @@ public class ConcatFiles extends Fragment {
+     /**
+      * Registered from Rust: a project save mirror finished. 1 means
+      * written, with the message to show; -1 is a failure with its reason;
+-     * 0 is a dismissed folder picker and is not reported to the window.
++     * 0 releases a cancelled or unbound request without notifying the window.
+      */
+     public static native void projectsSynced(int token, int status, String message);
+ 
+@@ -862,6 +862,8 @@ public class ConcatFiles extends Fragment {
+         if (bound == null || bound.isEmpty()) {
+             if (announce) {
+                 showTree(activity, REQUEST_SAVE_PROJECT, canonical, true, token);
++            } else {
++                reportSync(token, 0, "");
+             }
+             return;
+         }
+@@ -959,6 +961,17 @@ public class ConcatFiles extends Fragment {
+                 try {
+                     takeTreeGrant(activity, tree, treeFlags);
+                     if (treeRequest == REQUEST_OPEN_PROJECT) {
++                        // A folder first chosen through Save already has a working
++                        // copy. Opening a second one would fork its edit history.
++                        for (java.util.Map.Entry<String, ?> entry : projectPrefs(activity).getAll().entrySet()) {
++                            if (entry.getKey().startsWith(TREE_PREFIX) && tree.toString().equals(entry.getValue())) {
++                                File local = new File(entry.getKey().substring(TREE_PREFIX.length()));
++                                if (manifestIn(local) != null) {
++                                    answerFolder(local.getAbsolutePath());
++                                    return;
++                                }
++                            }
++                        }
+                         File root = openedRoot(activity, tree);
+                         if (!root.isDirectory() || manifestIn(root) == null) {
+                             if (root.exists()) {
+@@ -994,14 +1007,19 @@ public class ConcatFiles extends Fragment {
+     private static String saveIntoTree(Activity activity, File localDir, Uri tree) throws IOException {
+         String canonical = localDir.getCanonicalPath();
+         String key = TREE_PREFIX + canonical;
+-        projectPrefs(activity).edit().putString(key, tree.toString()).apply();
+-        try {
+-            synchronized (PROJECT_WRITE_LOCK) {
++        synchronized (PROJECT_WRITE_LOCK) {
++            ContentResolver resolver = activity.getContentResolver();
++            if (findChild(resolver, tree, "concat.json", false) != null
++                    || findChild(resolver, tree, "wolfcut.json", false) != null) {
++                throw new IOException("This folder already contains a project. Choose a new folder.");
++            }
++            projectPrefs(activity).edit().putString(key, tree.toString()).apply();
++            try {
+                 return writeProjectToTree(activity, localDir, tree);
++            } catch (IOException | RuntimeException error) {
++                projectPrefs(activity).edit().remove(key).apply();
++                throw error;
+             }
+-        } catch (IOException | RuntimeException error) {
+-            projectPrefs(activity).edit().remove(key).apply();
+-            throw error;
+         }
+     }
+ 
+@@ -1050,11 +1068,8 @@ public class ConcatFiles extends Fragment {
+         if (target == null) {
+             throw new IOException("The chosen folder refused " + manifest.getName());
+         }
+-        InputStream in = null;
+-        OutputStream out = null;
+-        try {
+-            in = new FileInputStream(manifest);
+-            out = resolver.openOutputStream(target, "wt");
++        try (InputStream in = new FileInputStream(manifest);
++                OutputStream out = resolver.openOutputStream(target, "wt")) {
+             if (out == null) {
+                 throw new IOException("The chosen folder would not open " + manifest.getName() + " for writing");
+             }
+@@ -1064,15 +1079,6 @@ public class ConcatFiles extends Fragment {
+                 out.write(buffer, 0, read);
+             }
+             out.flush();
+-        } finally {
+-            try {
+-                if (in != null) in.close();
+-            } catch (IOException ignored) {
+-            }
+-            try {
+-                if (out != null) out.close();
+-            } catch (IOException ignored) {
+-            }
+         }
+         String label = documentName(resolver, parent);
+         if (label == null || label.isEmpty()) {
+@@ -1271,9 +1277,7 @@ public class ConcatFiles extends Fragment {
+     }
+ 
+     private void answerSync(int status, String message) {
+-        if (current == this) {
+-            projectsSynced(syncToken, status, message);
+-        }
++        projectsSynced(syncToken, status, message);
+     }
+ 
+     /**
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+index 36ff77f..9eba56c 100644
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -472,6 +472,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
+     // the playhead at their middle; the strip and the dock are the desk's.
+     let phone = platform::phone();
+     app.set_phone(phone);
++    app.set_project_folders(cfg!(target_os = "android"));
+     // The launch screen's version line, and whether its drop zone is
+     // offered: a drag in from the system is a desk's (see platform.rs).
+     app.set_app_version(env!("CARGO_PKG_VERSION").into());
+diff --git a/src/crates/concat/src/studio.rs b/src/crates/concat/src/studio.rs
+index 89c52eb..f620007 100644
+--- a/src/crates/concat/src/studio.rs
++++ b/src/crates/concat/src/studio.rs
+@@ -1039,6 +1039,8 @@ pub struct Studio {
+     empty: Project,
+     /// Unsaved changes, and the timer that writes them.
+     dirty: bool,
++    #[cfg(target_os = "android")]
++    pending_mirror: Option<projects::Ticket>,
+     autosave: slint::Timer,
+ 
+     // ── the bin ──
+@@ -3110,6 +3112,8 @@ impl Studio {
+             echo: None,
+             empty: Project::new(),
+             dirty: false,
++            #[cfg(target_os = "android")]
++            pending_mirror: None,
+             autosave: slint::Timer::default(),
+             media: crate::panes::media_bin::MediaBin::default(),
+             peaks: HashMap::new(),
+diff --git a/src/crates/concat/src/studio/edit.rs b/src/crates/concat/src/studio/edit.rs
+index 51e2d71..50b615d 100644
+--- a/src/crates/concat/src/studio/edit.rs
++++ b/src/crates/concat/src/studio/edit.rs
+@@ -552,23 +552,31 @@ impl Studio {
+         self.dirty = false;
+         let name = self.project_name.clone();
+         // Kept for Android's folder mirror: `path` moves onto the save lane.
++        #[cfg(target_os = "android")]
+         let mirror_path = path.clone();
++        #[cfg(target_os = "android")]
++        {
++            self.pending_mirror = Some(ticket);
++        }
+         let began = std::time::Instant::now();
+         crate::host::spawn_save(
+             path.clone(),
+             announce,
+             move || projects::save_ordered(&path, &document, ticket),
+             move |studio, _, _, result, announce| match result {
+-                Ok(_) if announce => {
+-                    let mut mirrored = false;
++                Ok(_) => {
+                     #[cfg(target_os = "android")]
+                     {
++                        if studio.pending_mirror == Some(ticket) {
++                            studio.pending_mirror = None;
++                        }
++                        let epoch = crate::host::project_epoch();
+                         let report_name = name.clone();
+-                        mirrored = crate::platform::sync_saved_project(
++                        if crate::platform::sync_saved_project(
+                             std::path::Path::new(&mirror_path),
+-                            true,
++                            announce,
+                             move |result| {
+-                                crate::host::on_ui(move |studio, _, _| match result {
++                                crate::host::on_ui_in_project(epoch, move |studio, _, _| match result {
+                                     Ok(where_saved) if announce => {
+                                         log::info!(
+                                             "project: saved {report_name} to {where_saved}"
+@@ -580,7 +588,7 @@ impl Studio {
+                                             "project: autosaved {report_name} to {where_saved}"
+                                         );
+                                     }
+-                                    Err(error) if announce => {
++                                    Err(error) => {
+                                         log::error!(
+                                             "project: saving {report_name} to the chosen folder failed: {error}"
+                                         );
+@@ -590,56 +598,19 @@ impl Studio {
+                                             true,
+                                         );
+                                     }
+-                                    Err(error) => {
+-                                        log::warn!(
+-                                            "project: mirroring autosaved {report_name} failed: {error}"
+-                                        );
+-                                        studio.dirty = true;
+-                                        studio.notify(
+-                                            &tf("studio.couldNotSave", &[&error]),
+-                                            true,
+-                                        );
+-                                    }
+                                 });
+                             },
+-                        );
++                        ) {
++                            return;
++                        }
+                     }
+-                    if !mirrored {
++                    if announce {
+                         log::info!(
+                             "project: saved {name} in {}",
+                             concat_log::span(began.elapsed())
+                         );
+                         studio.notify(&t("studio.projectSaved"), false);
+-                    }
+-                }
+-                Ok(_) => {
+-                    let mut mirrored = false;
+-                    #[cfg(target_os = "android")]
+-                    {
+-                        let report_name = name.clone();
+-                        mirrored = crate::platform::sync_saved_project(
+-                            std::path::Path::new(&mirror_path),
+-                            false,
+-                            move |result| {
+-                                crate::host::on_ui(move |studio, _, _| match result {
+-                                    Ok(where_saved) => log::debug!(
+-                                        "project: autosaved {report_name} to {where_saved}"
+-                                    ),
+-                                    Err(error) => {
+-                                        log::warn!(
+-                                            "project: mirroring autosaved {report_name} failed: {error}"
+-                                        );
+-                                        studio.dirty = true;
+-                                        studio.notify(
+-                                            &tf("studio.couldNotSave", &[&error]),
+-                                            true,
+-                                        );
+-                                    }
+-                                });
+-                            },
+-                        );
+-                    }
+-                    if !mirrored {
++                    } else {
+                         log::debug!(
+                             "project: autosaved {name} in {}",
+                             concat_log::span(began.elapsed())
+diff --git a/src/crates/concat/src/studio/project_files.rs b/src/crates/concat/src/studio/project_files.rs
+index 90af9a4..1349a3e 100644
+--- a/src/crates/concat/src/studio/project_files.rs
++++ b/src/crates/concat/src/studio/project_files.rs
+@@ -388,6 +388,19 @@ impl Studio {
+                 );
+                 return Err(error);
+             }
++            // Release cancels both the debounce timer and queued save callbacks.
++            #[cfg(target_os = "android")]
++            if self.dirty || self.pending_mirror.is_some() {
++                let name = self.project_name.clone();
++                crate::platform::sync_saved_project(std::path::Path::new(&path), false, move |result| {
++                    if let Err(error) = result {
++                        log::warn!("project: mirroring {name} on close failed: {error}");
++                        crate::host::on_ui(move |studio, _, _| {
++                            studio.notify(&tf("studio.couldNotSave", &[&format!("{name}: {error}")]), true);
++                        });
++                    }
++                });
++            }
+         }
+         let name = self.session.is_some().then(|| self.project_name.clone());
+         self.release_project();
+@@ -423,6 +436,10 @@ impl Studio {
+         self.region_job = None;
+         self.picking = None;
+         self.autosave.stop();
++        #[cfg(target_os = "android")]
++        {
++            self.pending_mirror = None;
++        }
+         // The launch screen's card for this project is read again: the
+         // edit just made may have moved its first frame and its length.
+         // The old poster stays up until the new one replaces it.
+diff --git a/src/crates/concat/ui/app.slint b/src/crates/concat/ui/app.slint
+index 71ca850..f8977b6 100644
+--- a/src/crates/concat/ui/app.slint
++++ b/src/crates/concat/ui/app.slint
+@@ -297,6 +297,7 @@ export component App inherits Window {
+     in property <string> app-version;
+     /// A file can be dragged in from the system: a desk, not a phone.
+     in property <bool> can-drop;
++    in property <bool> project-folders;
+     /// CapCut keeps drafts on this machine; see `concat_host::capcut`.
+     in property <bool> capcut;
+ 
+@@ -787,6 +788,7 @@ export component App inherits Window {
+                 phone: root.phone;
+                 version: root.app-version;
+                 can-drop: root.can-drop;
++                project-folders: root.project-folders;
+                 capcut: root.capcut;
+ 
+                 compose => { root.start-compose(); }
+@@ -810,13 +812,14 @@ export component App inherits Window {
+             }
+ 
+             // The phone's editor reads the same global; only the shell round
+-            // it differs. Its three verbs that are the window's - export,
+-            // settings, closing the project - go where the strip's went.
++            // it differs. Its window actions go where the strip's went.
+             if !root.on-start && root.phone: PhoneEditor {
+                 vertical-stretch: 1;
+                 project-name: root.project-name;
+                 status: root.project-status;
++                project-folders: root.project-folders;
+ 
++                save-project => { root.app-menu-selected("save"); }
+                 export-clicked => { root.export-clicked(); }
+                 open-settings => { root.open-settings(); }
+                 close-project => { root.app-menu-selected("close-project"); }
+diff --git a/src/crates/concat/ui/icons.slint b/src/crates/concat/ui/icons.slint
+index 5c394e3..ab13f3f 100644
+--- a/src/crates/concat/ui/icons.slint
++++ b/src/crates/concat/ui/icons.slint
+@@ -174,6 +174,7 @@ export enum Glyph {
+     info,
+     help,
+     folder,
++    save,
+     /// the launch screen's learn-and-community cards: the guides, the
+     /// first edit, a problem to report, and the way out to a web page
+     book,
+@@ -287,6 +288,11 @@ export component Icon inherits Rectangle {
+             + "A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z";
+     }
+ 
++    if root.glyph == Glyph.save: Stroked {
++        size: root.size; tint: root.tint; weight: root.weight;
++        commands: "M3 3H17L21 7V21H3Z M7 3V9H15V3 M7 21V14H17V21";
++    }
++
+     // lucide/book-open
+     if root.glyph == Glyph.book: Stroked {
+         size: root.size; tint: root.tint; weight: root.weight;
+diff --git a/src/crates/concat/ui/phone/editor.slint b/src/crates/concat/ui/phone/editor.slint
+index ada50b7..5146700 100644
+--- a/src/crates/concat/ui/phone/editor.slint
++++ b/src/crates/concat/ui/phone/editor.slint
+@@ -371,7 +371,9 @@ export component PhoneEditor inherits Rectangle {
+     in property <string> project-name;
+     /// "saved", "saving…": the little truth under the name.
+     in property <string> status;
++    in property <bool> project-folders;
+ 
++    callback save-project();
+     callback export-clicked();
+     callback open-settings();
+     /// Back to the launch screen; the window saves on the way.
+@@ -520,12 +522,25 @@ export component PhoneEditor inherits Rectangle {
+                 }
+                 Text {
+                     text: root.status;
++                    overflow: elide;
+                     color: Theme.fg-dim;
+                     font-size: Theme.fs-xs;
+                     horizontal-alignment: center;
+                 }
+             }
+ 
++            if root.project-folders: VerticalLayout {
++                alignment: center;
++                RoundButton {
++                    glyph: Glyph.save;
++                    label: I18n.t("studio.save");
++                    accessible-role: button;
++                    accessible-label: self.label;
++                    accessible-action-default => { root.save-project(); }
++                    clicked => { root.save-project(); }
++                }
++            }
++
+             VerticalLayout {
+                 alignment: center;
+                 RoundButton {
+diff --git a/src/crates/concat/ui/start.slint b/src/crates/concat/ui/start.slint
+index d900392..fd0eea4 100644
+--- a/src/crates/concat/ui/start.slint
++++ b/src/crates/concat/ui/start.slint
+@@ -2014,9 +2014,7 @@ component NarrowHome inherits Rectangle {
+     in property <string> query;
+     in property <bool> busy;
+     in property <string> version;
+-    /// A phone: no folder picker, so no Open; projects live in the app's
+-    /// own folder, which the page already lists. See platform::pick_folder.
+-    /// https://github.com/jub0t/Concat/issues/222
++    in property <bool> project-folders;
+     in property <bool> phone;
+     in property <bool> capcut;
+ 
+@@ -2064,7 +2062,7 @@ component NarrowHome inherits Rectangle {
+                     wrap: word-wrap;
+                 }
+ 
+-                if !root.phone: VerticalLayout {
++                if !root.phone || root.project-folders: VerticalLayout {
+                     alignment: center;
+                     BarAction {
+                         glyph: Glyph.folder;
+@@ -2206,6 +2204,7 @@ export component StartScreen inherits Rectangle {
+     /// A file can be dragged in from the system here.
+     in property <bool> can-drop;
+     in property <bool> phone;
++    in property <bool> project-folders;
+     /// CapCut has drafts on this machine.
+     in property <bool> capcut;
+ 
+@@ -2260,6 +2259,7 @@ export component StartScreen inherits Rectangle {
+         busy: root.busy;
+         version: root.version;
+         phone: root.phone;
++        project-folders: root.project-folders;
+         capcut: root.capcut;
+         compose => { root.compose(); }
+         open => { root.open(); }
+@@ -2309,10 +2309,7 @@ export component NewProjectDialog inherits Modal {
+     /// A phone held upright: every label over its value, every chip row
+     /// across the width, the button across the width with its line under
+     /// it.
+-    /// A phone: no folder picker, so no Open and no Choose - projects live
+-    /// in the app's own folder, which the page already lists, and the
+-    /// location is shown rather than typed. See platform::pick_folder.
+-    /// https://github.com/jub0t/Concat/issues/222
++    /// New phone projects start in app storage; Android picks a folder on Save.
+     in property <bool> phone;
+     property <bool> narrow: root.width < 680px;
+     /// A project needs somewhere to go. Everything else has a default.

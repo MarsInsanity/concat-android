@@ -1,0 +1,147 @@
+diff --git a/src/crates/concat/ui/timeline/lanes.slint b/src/crates/concat/ui/timeline/lanes.slint
+index b1687ee..4593507 100644
+--- a/src/crates/concat/ui/timeline/lanes.slint
++++ b/src/crates/concat/ui/timeline/lanes.slint
+@@ -162,7 +162,7 @@ component Clip inherits Rectangle {
+     /// position; then where it has got to; then its release, true when it
+     /// was a tap. The lanes treat it as a press on their floor: a swipe
+     /// along the cut scrubs, one down the stack scrolls it.
+-    callback finger-pressed(x: length, y: length, id: int);
++    callback finger-pressed(x: length, y: length, id: int) -> bool;
+     callback finger-swiped(x: length, y: length);
+     callback finger-let-go(id: int, cancelled: bool) -> bool;
+     /// A press with the split tool: cut here, `x` into the clip.
+@@ -668,12 +668,13 @@ component Clip inherits Rectangle {
+                     && !(self.on-edge && root.item.selected)) {
+                     self.held = true;
+                     self.lifted = false;
+-                    root.finger-pressed(self.origin-x, self.origin-y, event.touch-finger-id);
++                    let on-playhead = root.finger-pressed(self.origin-x, self.origin-y,
++                        event.touch-finger-id);
+                     hold.running = false;
+                     // The clip's own 400 ms hold moves it on a phone or an
+                     // already-selected clip. On an unselected tablet clip the
+                     // lanes' 1 s hold must stay free to arm a scrub instead.
+-                    if (root.finger || root.item.selected) {
++                    if (!on-playhead && (root.finger || root.item.selected)) {
+                         hold.running = true;
+                     }
+                     return;
+@@ -1490,6 +1491,8 @@ export component Lanes inherits Rectangle {
+     property <float> finger-scroll;
+     property <bool> finger-active;
+     property <bool> finger-hold-armed;
++    /// A tablet touch landed on the visible playhead, to drag it directly.
++    property <bool> finger-on-playhead;
+ 
+     // A stationary finger on the desktop shell arms scrubbing after a beat.
+     // Movement past the slop, a clip's own long press, or a release cancels it.
+@@ -1498,13 +1501,14 @@ export component Lanes inherits Rectangle {
+         running: false;
+         triggered => {
+             self.running = false;
+-            if (root.finger-active && root.finger-axis == 0 && !root.finger) {
++            if (root.finger-active && root.finger-axis == 0 && !root.finger
++                && !root.finger-on-playhead) {
+                 root.finger-hold-armed = true;
+             }
+         }
+     }
+ 
+-    function finger-down(x: length, y: length, id: int) {
++    function finger-down(x: length, y: length, id: int, local-x: length) -> bool {
+         root.finger-held();
+         root.finger-id = id;
+         root.finger-axis = 0;
+@@ -1515,10 +1519,14 @@ export component Lanes inherits Rectangle {
+         root.finger-scroll = root.scroll-left;
+         root.finger-active = true;
+         root.finger-hold-armed = false;
++        let px = root.at(root.playhead);
++        root.finger-on-playhead = !root.finger && px >= -1px && px <= root.width
++            && Math.abs(local-x - px) <= 12px;
+         finger-hold.running = false;
+-        if (!root.finger) {
++        if (!root.finger && !root.finger-on-playhead) {
+             finger-hold.running = true;
+         }
++        return root.finger-on-playhead;
+     }
+     /// The finger is at (`x`, `y`) now. `down-too` allows the vertical
+     /// job: the floor scrolls the stack, the ruler does not.
+@@ -1528,7 +1536,8 @@ export component Lanes inherits Rectangle {
+             // Android's touch slop: 8 dp, which Slint's logical pixels
+             // are on a phone.
+             if (Math.abs(x - root.finger-x) > 8px) {
+-                root.finger-axis = root.finger || root.finger-hold-armed ? 1 : 3;
++                root.finger-axis = root.finger || root.finger-hold-armed
++                    || root.finger-on-playhead ? 1 : 3;
+             } else if (down-too && Math.abs(y - root.finger-y) > 8px) {
+                 root.finger-axis = 2;
+             }
+@@ -1540,8 +1549,11 @@ export component Lanes inherits Rectangle {
+         if (root.finger-axis == 1) {
+             // The cut follows the finger: dragging it right brings earlier
+             // material under the playhead.
++            let dx = (x - root.finger-x) / root.px-per-second;
+             root.scrubbed(Math.max(0,
+-                root.finger-playhead - (x - root.finger-x) / root.px-per-second));
++                root.finger-on-playhead
++                    ? root.finger-playhead + dx
++                    : root.finger-playhead - dx));
+         } else if (root.finger-axis == 2) {
+             // Positive `track-scrolled` moves the stack down (toward later
+             // tracks). A finger moving up has a smaller y, so send the
+@@ -1565,10 +1577,12 @@ export component Lanes inherits Rectangle {
+     /// why it is neither a tap nor a throw.
+     function finger-up(id: int, cancelled: bool) -> bool {
+         let valid = root.finger-active && id == root.finger-id && !cancelled;
+-        let tap = valid && root.finger-axis == 0 && !root.finger-hold-armed;
++        let tap = valid && root.finger-axis == 0 && !root.finger-hold-armed
++            && !root.finger-on-playhead;
+         finger-hold.running = false;
+         root.finger-hold-armed = false;
+         root.finger-active = false;
++        root.finger-on-playhead = false;
+         if (root.finger-axis == 1 && valid) {
+             root.finger-lifted();
+         }
+@@ -1667,6 +1681,7 @@ export component Lanes inherits Rectangle {
+             finger-hold.running = false;
+             root.finger-hold-armed = false;
+             root.finger-active = false;
++            root.finger-on-playhead = false;
+             if (root.finger) {
+                 root.finger-held();
+             }
+@@ -1797,7 +1812,8 @@ export component Lanes inherits Rectangle {
+                     self.to-y = self.mouse-y;
+                     if (root.finger || event.touch-finger-id != 0) {
+                         self.finger-gesture = true;
+-                        root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id);
++                        root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id,
++                            self.mouse-x);
+                     } else {
+                         self.finger-gesture = false;
+                         self.drawing = true;
+@@ -1899,7 +1915,9 @@ export component Lanes inherits Rectangle {
+             split-at(x) => {
+                 root.clip-split(entry.id, entry.start + x / root.px-per-second);
+             }
+-            finger-pressed(x, y, id) => { root.finger-down(x, y, id); }
++            finger-pressed(x, y, id) => {
++                return root.finger-down(x, y, id, x - root.absolute-position.x);
++            }
+             finger-swiped(x, y) => { root.finger-moved(x, y, true); }
+             finger-let-go(id, cancelled) => { return root.finger-up(id, cancelled); }
+             volume-dragged(gain) => { root.clip-volume(entry.id, gain); }
+@@ -2117,7 +2135,8 @@ export component Lanes inherits Rectangle {
+                         // a tap on it goes to the instant tapped.
+                         if (event.kind == PointerEventKind.down) {
+                             self.finger-gesture = true;
+-                            root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id);
++                            root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id,
++                                self.mouse-x);
+                         } else if (event.kind == PointerEventKind.up
+                             || event.kind == PointerEventKind.cancel) {
+                             if (root.finger-up(event.touch-finger-id,

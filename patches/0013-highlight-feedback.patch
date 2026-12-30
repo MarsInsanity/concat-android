@@ -1,0 +1,255 @@
+diff --git a/src/crates/concat/ui/timeline/lanes.slint b/src/crates/concat/ui/timeline/lanes.slint
+--- a/src/crates/concat/ui/timeline/lanes.slint
++++ b/src/crates/concat/ui/timeline/lanes.slint
+@@ -2,8 +2,8 @@
+ // SPDX-FileCopyrightText: 2026 Jareer Abdullah and Concat contributors
+ 
+ import { Wave } from "../primitives/wave.slint";
+ import { Theme } from "../theme/theme.slint";
+-import { Fmt, Payload } from "../util.slint";
++import { Fmt, Payload, RangeFeedback } from "../util.slint";
+ import { Glyph, Icon } from "../icons.slint";
+ import { ClipData, ClipKind, DropData, TimelineTool, TrackData } from "model.slint";
+ import { ContextMenu, MenuItemData } from "../primitives/context-menu.slint";
+@@ -161,7 +161,7 @@
+     /// Under a finger, a press that is not yet anything, at a window
+     /// position; then where it has got to; then its release, true when it
+     /// was a tap. The lanes treat it as a press on their floor: a swipe
+     /// along the cut scrubs, one down the stack scrolls it.
+-    callback finger-pressed(x: length, y: length, id: int) -> bool;
++    callback finger-pressed(x: length, y: length, id: int, selected: bool) -> bool;
+     callback finger-swiped(x: length, y: length);
+     callback finger-let-go(id: int, cancelled: bool) -> bool;
+@@ -667,13 +667,13 @@
+                 if ((root.finger || event.touch-finger-id != 0)
+                     && !(self.on-edge && root.item.selected)) {
+                     self.held = true;
+                     self.lifted = false;
+                     let on-playhead = root.finger-pressed(self.origin-x, self.origin-y,
+-                        event.touch-finger-id);
++                        event.touch-finger-id, root.item.selected);
+                     hold.running = false;
+                     // The clip's own 400 ms hold moves it on a phone or an
+                     // already-selected clip. On an unselected tablet clip the
+                     // lanes' 1 s hold must stay free to arm a scrub instead.
+                     if (!on-playhead && (root.finger || root.item.selected)) {
+                         hold.running = true;
+                     }
+@@ -1483,6 +1483,9 @@
+     property <float> finger-playhead;
+     property <length> finger-x;
+     property <length> finger-y;
++    /// Where the finger landed, in the lanes' own coordinates.
++    property <length> finger-local-x;
++    property <length> finger-local-y;
+     property <length> finger-last-y;
+     /// Which finger it is, as Slint numbers them; see `finger-up`.
+     property <int> finger-id;
+@@ -1491,6 +1494,10 @@
+     property <float> finger-scroll;
+     property <bool> finger-active;
+     property <bool> finger-hold-armed;
++    /// When the hold timer began, for the 1 s progress ring.
++    property <duration> finger-hold-start;
++    property <float> finger-hold-progress: Math.clamp(
++        (animation-tick() - root.finger-hold-start) / 1s, 0, 1);
+     /// A tablet touch landed on the visible playhead, to drag it directly.
+     property <bool> finger-on-playhead;
+     /// A ruler grip grabbed by a tablet touch: 0 none, 1 start, 2 end.
+@@ -1507,11 +1514,16 @@
+     property <float> range-drag-to;
+     property <bool> range-dragging;
+     property <bool> range-visible: root.range-dragging || root.range-on;
+     property <float> range-lo: root.range-dragging ? root.range-drag-from : root.range-from;
+     property <float> range-hi: root.range-dragging ? root.range-drag-to : root.range-to;
++    /// The dragged end of the span, opposite the fixed anchor.
++    property <float> range-drag-moving: root.range-drag-from == root.finger-range-anchor
++        ? root.range-drag-to : root.range-drag-from;
++    /// Clips the span would select, counted whenever the span moves.
++    property <int> range-drag-count;
+ 
+     function clear-range() {
+         root.range-on = false;
+         root.range-dragging = false;
+         root.finger-range-grip = 0;
+     }
+@@ -1531,11 +1543,12 @@
+     finger-hold := Timer {
+         interval: 1s;
+         running: false;
+         triggered => {
+             self.running = false;
+             if (root.finger-active && root.finger-axis == 0 && !root.finger
+-                && !root.finger-on-playhead) {
++                && !root.finger-on-playhead && root.finger-range-grip == 0) {
+                 root.finger-hold-armed = true;
++                RangeFeedback.armed();
+             }
+         }
+     }
+@@ -1543,41 +1556,45 @@
+     function finger-down(x: length, y: length, id: int, local-x: length,
+-        ruler: bool) -> bool {
++        local-y: length, ruler: bool, selected: bool) -> bool {
+         root.finger-held();
+         root.finger-id = id;
+         root.finger-axis = 0;
+         root.finger-playhead = root.playhead;
+         root.finger-x = x;
+         root.finger-y = y;
++        root.finger-local-x = local-x;
++        root.finger-local-y = local-y;
+         root.finger-last-y = y;
+         root.finger-scroll = root.scroll-left;
+         root.finger-active = true;
+         root.finger-hold-armed = false;
++        root.finger-hold-start = animation-tick();
+         let px = root.at(root.playhead);
+         root.finger-on-playhead = !root.finger && px >= -1px && px <= root.width
+             && Math.abs(local-x - px) <= 12px;
+         let anchor = Math.max(0, root.seconds-at(local-x));
+         root.finger-range-grip = 0;
+         root.finger-range-anchor = anchor;
+         root.finger-range-initial = anchor;
+         let from-grip = root.at(root.range-from) - 12px;
+         let to-grip = root.at(root.range-to) + 12px;
+         let from-d = Math.abs(local-x - from-grip);
+         let to-d = Math.abs(local-x - to-grip);
+         if (!root.finger && ruler && !root.finger-on-playhead && root.range-on
+             && (from-d <= 16px || to-d <= 16px)) {
+             if (from-d <= to-d) {
+                 root.finger-range-grip = 1;
+                 root.finger-range-anchor = root.range-to;
+                 root.finger-range-initial = root.range-from;
+             } else {
+                 root.finger-range-grip = 2;
+                 root.finger-range-anchor = root.range-from;
+                 root.finger-range-initial = root.range-to;
+             }
+         }
+         finger-hold.running = false;
+-        if (!root.finger && !root.finger-on-playhead && root.finger-range-grip == 0) {
++        if (!root.finger && !root.finger-on-playhead && root.finger-range-grip == 0
++            && !selected) {
+             finger-hold.running = true;
+         }
+         return root.finger-on-playhead;
+     }
+@@ -1625,10 +1642,12 @@
+         } else if (root.finger-axis == 4) {
+             // A tablet hold ranges; a ruler grip drags one end, anchored at
+             // the other. The dragged end starts where it was, so no jump.
+             let dx = (x - root.finger-x) / root.px-per-second;
+             let dragged = Math.max(0, root.finger-range-initial + dx);
+             root.range-drag-from = Math.min(root.finger-range-anchor, dragged);
+             root.range-drag-to = Math.max(root.finger-range-anchor, dragged);
+             root.range-dragging = true;
++            root.range-drag-count = RangeFeedback.count(
++                root.range-drag-from, root.range-drag-to);
+         }
+     }
+@@ -1893,5 +1912,5 @@
+                     if (root.finger || event.touch-finger-id != 0) {
+                         self.finger-gesture = true;
+                         root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id,
+-                            self.mouse-x, false);
++                            self.mouse-x, self.mouse-y + root.ruler-height, false, false);
+                     } else {
+@@ -1997,7 +2016,8 @@
+             split-at(x) => {
+                 root.clip-split(entry.id, entry.start + x / root.px-per-second);
+             }
+-            finger-pressed(x, y, id) => {
+-                return root.finger-down(x, y, id, x - root.absolute-position.x, false);
++            finger-pressed(x, y, id, selected) => {
++                return root.finger-down(x, y, id, x - root.absolute-position.x,
++                    y - root.absolute-position.y, false, selected);
+             }
+             finger-swiped(x, y) => { root.finger-moved(x, y, true); }
+@@ -2234,5 +2254,5 @@
+                         if (event.kind == PointerEventKind.down) {
+                             self.finger-gesture = true;
+                             root.finger-down(self.mouse-x, self.mouse-y, event.touch-finger-id,
+-                                self.mouse-x, true);
++                                self.mouse-x, self.mouse-y, true, false);
+                         } else if (event.kind == PointerEventKind.up
+@@ -2437,7 +2457,79 @@
+                     commands: "M 0 0 L 1 0 L 0.5 1 Z";
+                 }
+             }
+         }
++        // ── the tablet selection feedback ────────────────────────────────
++        //
++        // Over the clips, the ruler and the playhead, and catching nothing:
++        // the 1 s hold ring, the green marker it arms, and the live count.
++        if root.finger-hold-armed: Rectangle {
++            x: root.at(root.finger-range-anchor) - 2px;
++            y: 0;
++            width: 4px;
++            height: root.height;
++            background: Theme.scrim.with-alpha(0.55);
++            visible: self.x >= -4px && self.x <= root.width;
++
++            Rectangle {
++                x: 1px;
++                y: 0;
++                width: 2px;
++                height: parent.height;
++                background: Theme.green;
++            }
++        }
++
++        if finger-hold.running && !root.finger && root.finger-active
++            && root.finger-axis == 0 && !root.finger-on-playhead
++            && root.finger-range-grip == 0: Rectangle {
++            x: Math.max(0px, Math.min(root.width - 64px, root.finger-local-x - 32px));
++            y: Math.max(0px, Math.min(root.height - 64px, root.finger-local-y - 32px));
++            width: 64px;
++            height: 64px;
++            border-radius: 32px;
++            background: Theme.scrim.with-alpha(0.55);
++
++            for dot in 32: Rectangle {
++                property <float> turn: dot * 11.25;
++                property <bool> lit: root.finger-hold-progress >= (dot + 0.5) / 32;
++                x: 32px + 26px * Math.cos(self.turn * 1deg) - self.width / 2;
++                y: 32px + 26px * Math.sin(self.turn * 1deg) - self.height / 2;
++                width: 4px;
++                height: 4px;
++                border-radius: 2px;
++                background: self.lit ? Theme.accent : Theme.on-scrim.with-alpha(0.55);
++            }
++        }
++
++        if root.range-dragging: range-tip := Rectangle {
++            property <length> end-x: root.at(root.range-drag-moving);
++            property <length> tip-w: range-label.preferred-width + 12px;
++            property <length> tip-h: 18px;
++            property <bool> above: root.finger-local-y - self.tip-h - 8px >= 4px;
++            x: Math.clamp(self.end-x - self.tip-w / 2, 4px,
++                Math.max(4px, root.width - self.tip-w - 4px));
++            y: self.above
++                ? root.finger-local-y - self.tip-h - 8px
++                : Math.min(root.height - self.tip-h - 4px, root.finger-local-y + 8px);
++            width: self.tip-w;
++            height: self.tip-h;
++            border-radius: Theme.r-sm;
++            background: Theme.fg;
++            border-width: 1px;
++            border-color: Theme.panel;
++
++            range-label := Text {
++                x: 6px;
++                height: parent.height;
++                text: root.range-drag-count == 1 ? "1 clip"
++                    : "\{root.range-drag-count} clips";
++                color: Theme.panel;
++                font-family: Theme.font-technical;
++                font-size: Theme.fs-sm;
++                vertical-alignment: center;
++            }
++        }
++
+         // Hand tool: left-drag pans time. Sits at the top of the wheel's
+         // children so it takes the drag before any clip or the band does.
+         if root.pan-mode: pan := TouchArea {
