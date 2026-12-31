@@ -4,6 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 REAL_GIT="$(command -v git)"
 REAL_GREP="$(command -v grep)"
+REAL_SED="$(command -v sed)"
 t="$(mktemp -d)" || exit 1
 trap 'rm -rf -- "$t"' EXIT
 mkdir -p "$t/scripts" "$t/dist" "$t/sdk/build-tools/35.0.0" "$t/bin" "$t/port" "$t/rt" "$t/state"
@@ -73,14 +74,36 @@ if [ -f "$STATE/release" ] && [ "$(cat "$STATE/release")" = published ] &&
 fi
 exec "$REAL_GREP" "$@"
 EOF
+cat >"$t/bin/sed" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${MOCK_SED_RC:-}" ] && [[ " $* " == *"/^[[:space:]]*$/d"* ]]; then
+  printf '504820148\n'
+  exit "$MOCK_SED_RC"
+fi
+exec "$REAL_SED" "$@"
+EOF
 cat >"$t/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >>"$LOG"
 mkdir -p "$STATE/remote"
+write_published_fixture() {
+  local arm_sum x86_sum sums_sum
+  arm_sum="$(sha256sum "$STATE/remote/Notcat-$VERSION-arm64-v8a.apk")"; arm_sum="${arm_sum%% *}"
+  x86_sum="$(sha256sum "$STATE/remote/Notcat-$VERSION-x86_64.apk")"; x86_sum="${x86_sum%% *}"
+  sums_sum="$(sha256sum "$STATE/remote/SHA256SUMS")"; sums_sum="${sums_sum%% *}"
+  {
+    printf 'Notcat-Verified: %s %s\n' "$(cat "$STATE/head")" "$UPSTREAM_SHA"
+    printf 'Notcat-Assets: %s %s %s\n' "$arm_sum" "$x86_sum" "$sums_sum"
+  } >"$STATE/body"
+  printf 'published\n' >"$STATE/release"
+}
 if [ "$1" = api ]; then
   if [[ " $* " == *" --include "* ]]; then
     if [ "${MOCK_API_MODE:-auto}" = error ]; then
       printf 'HTTP/2 500 Internal Server Error\n'; exit 1
+    fi
+    if [[ " $* " == *"releases/tags/"* ]] && [ "${MOCK_REST_TAG_404:-0}" -eq 1 ]; then
+      printf 'HTTP/2 404 Not Found\n'; exit 1
     fi
     if [ -f "$STATE/release" ] || [ "${MOCK_API_MODE:-auto}" = ok ]; then
       printf 'HTTP/2 200 OK\n{}\n'; exit 0
@@ -88,6 +111,27 @@ if [ "$1" = api ]; then
     printf 'HTTP/2 404 Not Found\n'; exit 1
   fi
   if [[ " $* " == *"releases?per_page=100"* ]]; then
+    if [[ " $* " == *"select(.tag_name"* ]]; then
+      if [ "${MOCK_RESOLVE_RC:-0}" -ne 0 ]; then exit "$MOCK_RESOLVE_RC"; fi
+      if [ -f "$STATE/release" ]; then
+        if [ "${MOCK_RESOLVE_ALWAYS_MISSING:-0}" -eq 1 ]; then
+          count=0
+          [ ! -f "$STATE/resolve-delayed" ] || count="$(cat "$STATE/resolve-delayed")"
+          count=$((count + 1))
+          printf '%s\n' "$count" >"$STATE/resolve-delayed"
+          exit 0
+        fi
+        if [ "${MOCK_RESOLVE_DELAY:-0}" -gt 0 ]; then
+          count=0
+          [ ! -f "$STATE/resolve-delayed" ] || count="$(cat "$STATE/resolve-delayed")"
+          count=$((count + 1))
+          printf '%s\n' "$count" >"$STATE/resolve-delayed"
+          if [ "$count" -le "${MOCK_RESOLVE_DELAY}" ]; then exit 0; fi
+        fi
+        printf '504820148\n'
+      fi
+      exit 0
+    fi
     if [ -f "$STATE/fail-all-releases" ]; then exit 2; fi
     if [ "${MOCK_ALL_RELEASES_RC:-0}" -ne 0 ]; then exit "$MOCK_ALL_RELEASES_RC"; fi
     if [ -f "$STATE/newer-revision" ]; then
@@ -167,6 +211,13 @@ case "$1 $2" in
     done
     if [ "${MOCK_RELEASE_RC:-0}" -ne 0 ]; then
       rm -f "$STATE/remote/Notcat-$VERSION-x86_64.apk" "$STATE/remote/SHA256SUMS"
+    fi
+    if [ "${MOCK_CREATE_PUBLISHED_ERROR:-0}" -eq 1 ]; then
+      write_published_fixture
+      if [ "${MOCK_NEWER_DURING_CREATE:-0}" -eq 1 ]; then
+        printf '%s\n' "${MOCK_NEWER_REVISION:-2}" >"$STATE/newer-revision"
+      fi
+      exit 1
     fi
     exit "${MOCK_RELEASE_RC:-0}"
     ;;
@@ -299,11 +350,11 @@ case "$*" in
   *) exit 1 ;;
 esac
 EOF
-chmod +x "$t/sdk/build-tools/35.0.0/aapt2" "$t/sdk/build-tools/35.0.0/apksigner" "$t/bin/unzip" "$t/bin/grep" "$t/bin/gh" "$t/bin/git"
+chmod +x "$t/sdk/build-tools/35.0.0/aapt2" "$t/sdk/build-tools/35.0.0/apksigner" "$t/bin/unzip" "$t/bin/grep" "$t/bin/sed" "$t/bin/gh" "$t/bin/git"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 run() {
-  env PATH="$t/bin:$PATH" STATE="$STATE" LOG="$LOG" CAP="$CAP" REAL_GIT="$REAL_GIT" REAL_GREP="$REAL_GREP" \
+  env PATH="$t/bin:$PATH" STATE="$STATE" LOG="$LOG" CAP="$CAP" REAL_GIT="$REAL_GIT" REAL_GREP="$REAL_GREP" REAL_SED="$REAL_SED" \
     PROVENANCE_SHA="$PROVENANCE_SHA" LOCK_FILE="$LOCK_FILE" \
     PORT_SHA="$PORT_SHA" UPSTREAM_SHA="$UPSTREAM_SHA" VERSION="$VERSION" TAG="$TAG" MODE="$MODE" \
     MOCK_API_MODE="${MOCK_API_MODE:-auto}" MOCK_DIFF_RC="${MOCK_DIFF_RC:-1}" \
@@ -323,6 +374,13 @@ run() {
     MOCK_NAMED_TARGET="${MOCK_NAMED_TARGET:-0}" MOCK_CHECK_REF_PUBLISHED_RC="${MOCK_CHECK_REF_PUBLISHED_RC:-}" \
     MOCK_GREP_PUBLISHED_RC="${MOCK_GREP_PUBLISHED_RC:-}" \
     MOCK_ALL_RELEASES_RC="${MOCK_ALL_RELEASES_RC:-0}" \
+    MOCK_REST_TAG_404="${MOCK_REST_TAG_404:-0}" \
+    MOCK_RESOLVE_DELAY="${MOCK_RESOLVE_DELAY:-0}" \
+    MOCK_RESOLVE_ALWAYS_MISSING="${MOCK_RESOLVE_ALWAYS_MISSING:-0}" \
+    MOCK_RESOLVE_RC="${MOCK_RESOLVE_RC:-0}" \
+    MOCK_SED_RC="${MOCK_SED_RC:-}" \
+    MOCK_CREATE_PUBLISHED_ERROR="${MOCK_CREATE_PUBLISHED_ERROR:-0}" \
+    MOCK_NEWER_DURING_CREATE="${MOCK_NEWER_DURING_CREATE:-0}" \
     MOCK_NEWER_DURING_UPLOAD="${MOCK_NEWER_DURING_UPLOAD:-0}" \
     MOCK_NEWER_DURING_FINAL="${MOCK_NEWER_DURING_FINAL:-0}" \
     MOCK_ORDERING_ERROR_DURING_FINAL="${MOCK_ORDERING_ERROR_DURING_FINAL:-0}" \
@@ -372,6 +430,46 @@ grep -q '^gh release edit .*--draft=false' "$LOG" || fail "verified draft was no
 grep -q '^gh release edit .*--draft=false --verify-tag' "$LOG" || fail "final edit did not verify the tag with the supported gh flag"
 [ "$(cat "$STATE/release")" = published ] || fail "final release is not published"
 [ -s "$CAP" ] && [ "$(wc -l <"$CAP")" -eq 2 ] || fail "checksums not generated"
+
+# GitHub can return 404 from the REST by-tag endpoint for a draft while the
+# release list and numeric-ID endpoint can read it. Creation must fall back to
+# that durable identity instead of declaring the new draft disappeared.
+reset_state
+o="$(MOCK_REST_TAG_404=1 run 2>&1)" || fail "by-tag-404 draft fallback: $o"
+[ "$(cat "$STATE/release")" = published ] || fail "by-tag-404 draft was not published"
+grep -Fxq "Notcat-Verified: $PROVENANCE_SHA $UPSTREAM_SHA" "$STATE/body" \
+  || fail "by-tag-404 draft lost its verification marker"
+grep -q '^Notcat-Assets: ' "$STATE/body" || fail "by-tag-404 draft lost its asset marker"
+
+# A short list/ID consistency delay after creation is retried, not treated as
+# proof of disappearance. The marker file proves the delayed path was exercised.
+reset_state
+o="$(MOCK_REST_TAG_404=1 MOCK_RESOLVE_DELAY=1 run 2>&1)" \
+  || fail "delayed draft resolution: $o"
+[ -f "$STATE/resolve-delayed" ] || fail "delayed resolver path was not exercised"
+[ "$(cat "$STATE/resolve-delayed")" -eq 2 ] || fail "single-delay resolver count was wrong"
+[ "$(cat "$STATE/release")" = published ] || fail "delayed draft was not published"
+reset_state
+o="$(MOCK_REST_TAG_404=1 MOCK_RESOLVE_DELAY=2 run 2>&1)" \
+  || fail "third-attempt draft resolution: $o"
+[ "$(cat "$STATE/resolve-delayed")" -eq 3 ] || fail "third-attempt resolver count was wrong"
+[ "$(cat "$STATE/release")" = published ] || fail "valid third resolution was discarded"
+
+# Resolver operational failures remain fatal before any shared mutation.
+reset_state
+o="$(MOCK_RESOLVE_RC=2 run 2>&1)" && fail "resolver operational error accepted: $o"
+grep -q 'failed to resolve existing release' <<<"$o" || fail "wrong resolver error: $o"
+[ ! -e "$STATE/main-pushed" ] || fail "resolver error pushed main"
+! grep -q '^gh release \(create\|upload\|edit\)' "$LOG" \
+  || fail "resolver error mutated the release"
+reset_state
+o="$(MOCK_SED_RC=2 run 2>&1)" && fail "resolver sed failure accepted: $o"
+grep -q 'could not filter release IDs' <<<"$o" || fail "resolver sed failure was hidden: $o"
+! grep -q 'did not become readable' <<<"$o" \
+  || fail "truncated sed output was accepted as an ID: $o"
+[ ! -e "$STATE/main-pushed" ] || fail "resolver sed failure pushed main"
+! grep -q '^gh release \(create\|upload\|edit\)' "$LOG" \
+  || fail "resolver sed failure mutated the release"
 
 # An already published release is an idempotent no-op only after its actual
 # assets and signatures verify, including tag events.
@@ -572,6 +670,47 @@ grep -Fq 'CRITICAL: could not revalidate global revision order' <<<"$o" \
 ! grep -q '^gh release edit .*--draft=true' "$LOG" \
   || fail "ordering uncertainty caused a rollback mutation"
 [ "$(cat "$STATE/release")" = published ] || fail "ordering-uncertainty fixture did not preserve public state"
+
+# If create applies and a concurrent publisher finalizes before the client
+# error, cleanup starts with no resolved endpoint. A by-tag 404 must not be
+# treated as absence when the list/numeric ID can revalidate the public release.
+reset_state
+o="$(MOCK_REST_TAG_404=1 MOCK_CREATE_PUBLISHED_ERROR=1 run 2>&1)" \
+  && fail "applied-create client error was accepted: $o"
+grep -Fq 'revalidated after another failure; leaving it published' <<<"$o" \
+  || fail "cleanup bypassed numeric revalidation of a valid public release: $o"
+[ "$(cat "$STATE/release")" = published ] || fail "valid concurrent release was rolled back"
+reset_state
+o="$(MOCK_REST_TAG_404=1 MOCK_CREATE_PUBLISHED_ERROR=1 MOCK_NEWER_DURING_CREATE=1 run 2>&1)" \
+  && fail "applied-create/newer-race combination was accepted: $o"
+grep -Fq 'returned to draft because a newer revision exists' <<<"$o" \
+  || fail "cleanup bypassed global ordering after numeric resolution: $o"
+[ "$(cat "$STATE/release")" = draft ] || fail "applied-create/newer race left the older release public"
+reset_state
+o="$(MOCK_REST_TAG_404=1 MOCK_CREATE_PUBLISHED_ERROR=1 MOCK_RESOLVE_DELAY=1 run 2>&1)" \
+  && fail "cleanup-delay valid-release case was accepted: $o"
+grep -Fq 'revalidated after another failure; leaving it published' <<<"$o" \
+  || fail "cleanup accepted transient list absence without revalidation: $o"
+[ "$(cat "$STATE/resolve-delayed")" -eq 2 ] || fail "cleanup did not retry the delayed list result"
+[ "$(cat "$STATE/release")" = published ] || fail "valid delayed release was rolled back"
+reset_state
+o="$(MOCK_REST_TAG_404=1 MOCK_CREATE_PUBLISHED_ERROR=1 MOCK_NEWER_DURING_CREATE=1 MOCK_RESOLVE_DELAY=1 run 2>&1)" \
+  && fail "cleanup-delay/newer-race combination was accepted: $o"
+grep -Fq 'returned to draft because a newer revision exists' <<<"$o" \
+  || fail "cleanup-delay/newer race skipped global revalidation: $o"
+[ "$(cat "$STATE/resolve-delayed")" -eq 2 ] || fail "cleanup/newer case did not retry the delayed list"
+[ "$(cat "$STATE/release")" = draft ] || fail "cleanup-delay/newer race left the older release public"
+reset_state
+o="$(MOCK_REST_TAG_404=1 MOCK_CREATE_PUBLISHED_ERROR=1 MOCK_RESOLVE_ALWAYS_MISSING=1 run 2>&1)" \
+  && fail "persistent cleanup uncertainty was accepted: $o"
+grep -Fq 'CRITICAL: could not confirm whether release' <<<"$o" \
+  || fail "persistent cleanup uncertainty was hidden: $o"
+[ "$(cat "$STATE/resolve-delayed")" -eq 3 ] || fail "cleanup did not bound persistent list retries"
+! grep -Fq 'leaving it published' <<<"$o" \
+  || fail "persistent uncertainty took the leave-public shortcut: $o"
+! grep -q '^gh release edit .*--draft=true' "$LOG" \
+  || fail "persistent uncertainty caused a rollback mutation"
+[ "$(cat "$STATE/release")" = published ] || fail "persistent-uncertainty fixture did not preserve public state"
 
 # A retry with the provenance lock already committed does not require a diff.
 reset_state

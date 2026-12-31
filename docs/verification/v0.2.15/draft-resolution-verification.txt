@@ -1,0 +1,70 @@
+# Notcat v0.2.15-android.1 draft-resolution verification
+
+## Real Actions attempt
+
+Push run `52882285249` completed successfully: plan, arm64 build, and x86_64
+build passed; publish was skipped as designed for a `main` push. Release run
+`52882304430` then passed plan and both release builds, but its publish job
+failed. The preserved log `.cache/actions-publish-52882304430.log` contains:
+
+```text
+2026-12-31T02:39:25.0820368Z  * [new tag]         HEAD -> v0.2.15-android.1
+2026-12-31T02:39:32.4511717Z https://github.com/MarsInsanity/notcat/releases/tag/untagged-f56fcfd3060e721b2259
+2026-12-31T02:39:32.7115102Z error: release v0.2.15-android.1 disappeared during asset upload
+2026-12-31T02:39:33.0211006Z ##[error]Process completed with exit code 1.
+```
+
+The failure was a draft lookup/representation issue, not an APK build failure.
+
+## Remote state recorded at 2026-12-31T03:07:02Z
+
+The release list and numeric-ID endpoint both found private draft `504820148`
+with the requested tag name and all three assets. The REST by-tag endpoint
+returned 404. The remote tag resolved to the reviewed port commit:
+
+```text
+=== release list entry ===
+{"assets":["Notcat-0.2.15-arm64-v8a.apk","Notcat-0.2.15-x86_64.apk","SHA256SUMS"],"draft":true,"html_url":"https://github.com/MarsInsanity/notcat/releases/tag/untagged-f56fcfd3060e721b2259","id":504820148,"name":"Notcat v0.2.15-android.1","prerelease":false,"tag_name":"v0.2.15-android.1","target_commitish":"main"}
+=== numeric ID endpoint ===
+{"assets":["Notcat-0.2.15-arm64-v8a.apk","Notcat-0.2.15-x86_64.apk","SHA256SUMS"],"draft":true,"html_url":"https://github.com/MarsInsanity/notcat/releases/tag/untagged-f56fcfd3060e721b2259","id":504820148,"name":"Notcat v0.2.15-android.1","prerelease":false,"tag_name":"v0.2.15-android.1","target_commitish":"main"}
+=== REST by-tag endpoint (expected 404 for this draft) ===
+{"message":"Not Found","documentation_url":"https://docs.github.com/rest/releases/releases#get-a-release-by-tag-name","status":"404"}gh: Not Found (HTTP 404)
+by_tag_rc=1
+=== remote tag ===
+2d0b6fce9d4be57dfb2006ff86270b72f5e5f7ee	refs/tags/v0.2.15-android.1
+```
+
+`draft:true` proves this was not a public release. The complete command output
+is retained in `.cache/draft-resolution-remote-final24.txt`.
+
+## Local fix and final-24 evidence
+
+`scripts/publish-android.sh` now resolves a by-tag 404 through the validated
+release list and a single numeric release ID, retries bounded post-create
+consistency delays, and applies the same resolution during cleanup. Initial
+absence requires a confirming empty list; post-create retries are bounded.
+Duplicate/malformed IDs and utility failures are operational errors, and
+cleanup reports critical uncertainty rather than silently accepting persistent
+empty results or taking a leave-public shortcut.
+
+Final-24 runs `.cache/automation-suites-final-24-gitbash.log` and
+`.cache/automation-suites-final-24-wsl.log` both returned `0` (`.rc` files).
+Each passed all seven offline suites, every `scripts/*.sh` syntax check, and
+`git diff --check`. The expanded publisher regressions include:
+
+- `scripts/test-publish-android.sh:434-472`: by-tag-404 fallback, delayed and
+  third-attempt resolution, resolver operational failure, and sed failure with
+  truncated numeric output.
+- `scripts/test-publish-android.sh:674-713`: create-applied/client-error
+  cleanup, valid concurrent publication, newer-revision forced rollback,
+  delayed cleanup resolution, and persistent critical uncertainty without a
+  leave-public shortcut or rollback mutation.
+
+Independent reviewer `release-gate-final-review` turn 12 reported **no
+findings** after inspecting the actual publisher and these regressions.
+
+## Status at this record
+
+The fix was local and uncommitted at the timestamp above. No fix commit, push,
+or publication retry had been performed, and no successful private-signed
+release is claimed by this record. A retry requires separate authorization.

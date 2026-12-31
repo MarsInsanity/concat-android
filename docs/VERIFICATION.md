@@ -366,3 +366,13 @@ uncertainty produces a critical manual-intervention warning. These local
 records do not by themselves prove a private-signed GitHub Actions release;
 publication requires the downloaded-asset, immutable-tag, signature, checksum,
 `Notcat-Verified`, and `Notcat-Assets` checks enforced by the release workflow.
+
+A subsequent real Actions attempt (`52882304430`) passed plan and both APK
+builds but failed during draft publication when GitHub's REST by-tag endpoint
+returned 404 while the list and numeric-ID endpoints found the private draft.
+The final-24 suites passed on Git Bash and WSL after adding bounded
+list/numeric-ID resolution and cleanup retry/uncertainty handling, with
+independent no-findings review. See
+[verification/v0.2.15/draft-resolution-verification.txt](verification/v0.2.15/draft-resolution-verification.txt)
+for the exact remote state and evidence. That record does not claim a
+successful publication retry.

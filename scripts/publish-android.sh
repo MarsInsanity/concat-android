@@ -48,9 +48,14 @@ for tool in unzip sha256sum base64 gh git; do command -v "$tool" >/dev/null 2>&1
 repo="${GH_REPO:-${GITHUB_REPOSITORY:-}}"
 [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "GH_REPO or GITHUB_REPOSITORY must be owner/repo"
 [ -n "${GH_TOKEN:-}" ] || die "GH_TOKEN is required"
+release_api_base=""
+release_endpoint() {
+  printf '%s\n' "${release_api_base:-repos/$repo/releases/tags/$TAG}"
+}
 release_field() {
-  local query="$1"
-  GH_TOKEN="$GH_TOKEN" gh api "repos/$repo/releases/tags/$TAG" --jq "$query"
+  local query="$1" endpoint
+  endpoint="$(release_endpoint)"
+  GH_TOKEN="$GH_TOKEN" gh api "$endpoint" --jq "$query"
 }
 valid_commitish() {
   local target="$1" rc
@@ -67,23 +72,71 @@ valid_commitish() {
   [ "$rc" -eq 1 ] && return 1
   return 2
 }
-# Set release_state to published, draft, or absent. A 404 is the only
-# negative response which means absent; all other API failures are fatal.
-load_release() {
-  local response rc
-  release_prerelease=false
-  set +e
-  response="$(GH_TOKEN="$GH_TOKEN" gh api --include "repos/$repo/releases/tags/$TAG" 2>&1)"
-  rc=$?
-  set -e
-  if [ "$rc" -ne 0 ]; then
-    if grep -Eq 'HTTP/[0-9.]+ 404([[:space:]]|$)' <<<"$response"; then
-      release_state=absent
-      return 0
-    fi
-    printf '%s\n' "$response" >&2
-    die "failed to query existing release $TAG"
+# GitHub can expose a draft in the release list and by numeric ID while the
+# REST by-tag endpoint still returns 404 (including an untagged html_url).
+# Resolve that representation without treating it as a missing release.
+resolve_release_api_base() {
+  local ids filtered count
+  if ! ids="$(GH_TOKEN="$GH_TOKEN" gh api "repos/$repo/releases?per_page=100" --paginate --jq "if type != \"array\" then error(\"expected a release array\") else .[] | if (.id|type) != \"number\" or (.tag_name|type) != \"string\" or (.draft|type) != \"boolean\" or (.prerelease|type) != \"boolean\" then error(\"malformed release entry\") else select(.tag_name == \"$TAG\") | .id end end")"; then
+    printf 'error: failed to list releases while resolving %s\n' "$TAG" >&2
+    return 2
   fi
+  if ! filtered="$(sed '/^[[:space:]]*$/d' <<<"$ids")"; then
+    printf 'error: could not filter release IDs while resolving %s\n' "$TAG" >&2
+    return 2
+  fi
+  ids="$filtered"
+  if [ -z "$ids" ]; then
+    release_api_base=""
+    return 1
+  fi
+  if ! count="$(wc -l <<<"$ids")"; then
+    printf 'error: could not count release IDs while resolving %s\n' "$TAG" >&2
+    return 2
+  fi
+  if [ "$count" -ne 1 ] || [[ ! "$ids" =~ ^[0-9]+$ ]]; then
+    printf 'error: ambiguous or invalid release ID while resolving %s\n' "$TAG" >&2
+    return 2
+  fi
+  release_api_base="repos/$repo/releases/$ids"
+  return 0
+}
+# Set release_state to published, draft, or absent. A 404 is negative only
+# after the list fallback also finds no matching tag. Other API failures are
+# fatal. The optional 'retry' mode is used only immediately after create/upload
+# to tolerate a short post-mutation consistency delay.
+load_release() {
+  local response rc endpoint resolve_rc attempt=0 retry="${1:-}"
+  release_prerelease=false
+  while :; do
+    endpoint="$(release_endpoint)"
+    set +e
+    response="$(GH_TOKEN="$GH_TOKEN" gh api --include "$endpoint" 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then break; fi
+    if ! grep -Eq 'HTTP/[0-9.]+ 404([[:space:]]|$)' <<<"$response"; then
+      printf '%s\n' "$response" >&2
+      die "failed to query existing release $TAG"
+    fi
+    attempt=$((attempt + 1))
+    [ "$attempt" -le 3 ] || die "release endpoint for $TAG did not become readable"
+    set +e
+    resolve_release_api_base
+    resolve_rc=$?
+    set -e
+    case "$resolve_rc" in
+      0) continue ;;
+      1) ;;
+      *) die "failed to resolve existing release $TAG" ;;
+    esac
+    if [ "$retry" = retry ] && [ "$attempt" -lt 3 ]; then
+      sleep 2
+      continue
+    fi
+    release_state=absent
+    return 0
+  done
   release_draft="$(release_field '.draft')" \
     || die "failed to read draft state for $TAG"
   case "$release_draft" in
@@ -104,19 +157,41 @@ load_release() {
 # left alone, a confirmed mismatch is returned to draft, and operational
 # uncertainty is reported without mutating shared state.
 rollback_public_release() {
-  local response rc draft check_rc ordering_rc ordering_mismatch=0 force="${1:-}"
-  set +e
-  response="$(GH_TOKEN="$GH_TOKEN" gh api --include "repos/$repo/releases/tags/$TAG" 2>&1)"
-  rc=$?
-  set -e
-  if [ "$rc" -ne 0 ]; then
-    if grep -Eq 'HTTP/[0-9.]+ 404([[:space:]]|$)' <<<"$response"; then
-      return 0
+  local response rc draft check_rc ordering_rc ordering_mismatch=0 force="${1:-}" endpoint attempt=0 resolve_rc
+  while :; do
+    endpoint="$(release_endpoint)"
+    set +e
+    response="$(GH_TOKEN="$GH_TOKEN" gh api --include "$endpoint" 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then break; fi
+    if ! grep -Eq 'HTTP/[0-9.]+ 404([[:space:]]|$)' <<<"$response"; then
+      printf '%s\n' "$response" >&2
+      return 1
     fi
-    printf '%s\n' "$response" >&2
-    return 1
-  fi
-  draft="$(GH_TOKEN="$GH_TOKEN" gh api "repos/$repo/releases/tags/$TAG" --jq '.draft' 2>/dev/null)" || return 1
+    attempt=$((attempt + 1))
+    if [ "$attempt" -gt 3 ]; then
+      printf 'error: release endpoint for %s did not become readable during cleanup\n' "$TAG" >&2
+      return 1
+    fi
+    set +e
+    resolve_release_api_base
+    resolve_rc=$?
+    set -e
+    case "$resolve_rc" in
+      0) continue ;;
+      1)
+        if [ "$attempt" -lt 3 ]; then
+          sleep 2
+          continue
+        fi
+        printf 'CRITICAL: could not confirm whether release %s exists after repeated 404/list lookups; manual intervention is required\n' "$TAG" >&2
+        return 1
+        ;;
+      *) return 1 ;;
+    esac
+  done
+  draft="$(GH_TOKEN="$GH_TOKEN" gh api "$endpoint" --jq '.draft' 2>/dev/null)" || return 1
   case "$draft" in
     true) return 0 ;;
     false) ;;
@@ -153,7 +228,7 @@ rollback_public_release() {
     return 1
   }
   GH_TOKEN="$GH_TOKEN" gh release edit "$TAG" --repo "$repo" --draft=true || return 1
-  draft="$(GH_TOKEN="$GH_TOKEN" gh api "repos/$repo/releases/tags/$TAG" --jq '.draft' 2>/dev/null)" || return 1
+  draft="$(GH_TOKEN="$GH_TOKEN" gh api "$endpoint" --jq '.draft' 2>/dev/null)" || return 1
   [ "$draft" = true ] || return 1
   if [ "$ordering_mismatch" -eq 1 ]; then
     printf 'Release %s returned to draft because a newer revision exists.\n' "$TAG" >&2
@@ -653,8 +728,9 @@ fi
 
 # Upload/create is not atomic with another publisher's finalization. If the
 # release became public, accept it only when its pre-existing markers and actual
-# assets verify. Otherwise the EXIT cleanup returns it to draft.
-load_release
+# assets verify. Otherwise the EXIT cleanup returns it to draft. Retry briefly
+# because a new draft can briefly be absent from tag/list lookup endpoints.
+load_release retry
 if [ "$release_state" = published ]; then
   verify_release_target
   verify_release_assets "$work/concurrent-existing"
