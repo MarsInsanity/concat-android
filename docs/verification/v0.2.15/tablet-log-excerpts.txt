@@ -1,0 +1,44 @@
+=== project 4 create ===
+12-30 16:25:56.713 19481 19535 I concat  : concat::studio::project_files: project: opened Untitled project 4 in 6.5 ms · 4 tracks, 0 clips, 0 µs
+=== picker activity ===
+    topResumedActivity=ActivityRecord{219146328 u0 com.android.fileexplorer/.picker.PickMainNavigatorActivity t1118}
+=== import ===
+12-30 16:26:39.637 19481 19535 I concat  : concat::studio::edit: import: asked for 1 file(s) · notcat-smoke (2).mov
+12-30 16:26:39.667 19481 19535 I concat  : concat::studio::edit: import: 1 added
+=== imported copy hashes ===
+notcat-smoke (2).mov 18384 bytes
+notcat-smoke.mov 18384 bytes
+83527d6ebbba789189e3890c0ac607f61fbccca3c4e7542f32f20e21d8091dbb  /storage/emulated/0/Android/data/com.marsinsanity.notcat/files/Imported/notcat-smoke (2).mov
+83527d6ebbba789189e3890c0ac607f61fbccca3c4e7542f32f20e21d8091dbb  /storage/emulated/0/Android/data/com.marsinsanity.notcat/files/Imported/notcat-smoke.mov
+=== one timeline clip ===
+12-30 16:28:02.161 19481 19535 I concat  : concat::studio: edit: Add to timeline 1 clip at 0.00 s (menu)
+=== explicit save ===
+12-30 16:28:19.655 19481 19535 I concat  : concat::studio::edit: project: saved Untitled project 4 in 15 ms
+=== cold reopen ===
+12-30 16:28:46.430 20715 20769 I concat  : concat::studio::project_files: project: opened Untitled project 4 in 18 ms · 4 tracks, 1 clip, 2.00 s
+=== project 4 export ===
+12-30 16:29:37.117 20715 20795 I concat  : concat_log::op: export: done in 715 ms · 48 frames at 67.1 fps · sound mixed alongside the picture in 126 ms, 1920x1080 at 24 fps, encoded with h264_mediacodec (hardware), drawn on Adreno (TM) 825 (IntegratedGpu, Vulkan), picture 48 of 48 frames at 113.9 fps: planning 670 µs, waiting for footage 33 ms, seeking footage 11 µs for 0 frames, drawing 192 ms, waiting for the encoder 56 ms, encoding 287 ms alongside, decoding alongside: h264 in software 128 ms for 36 frames · render 704 ms · mux 10 ms
+12-30 16:29:37.121 20715 20769 I concat  : concat::studio::edit: export: finished · /storage/emulated/0/Android/data/com.marsinsanity.notcat/files/Desktop/Concat/Untitled project 4/Untitled project 4_final_8.mp4
+=== clean Back fatal scan (empty expected) ===
+=== next launch clean exit ===
+12-30 16:30:47.652 22036 22073 I concat  : concat_android::log_file: last run: concat-20261231-003015.log ended · the system says: its own exit, status 0 · in the background · ""
+12-30 16:30:47.652 22036 22073 I concat  : concat_android::display: display: tablet desktop shell: true
+=== package preservation ===
+=== final packages ===
+package:com.marsinsanity.notcat
+package:app.concat.editor
+    versionCode=16777743 minSdk=26 targetSdk=35
+    versionName=0.2.15
+    lastUpdateTime=2026-12-30 16:23:09
+    versionCode=16777740 minSdk=26 targetSdk=35
+    versionName=0.2.12
+    lastUpdateTime=2026-12-29 08:37:35
+=== preserved original projects ===
+13fd3f181680e68a3d3a76b6355fa40e96438a8876136c76145210ec4691c664  /storage/emulated/0/Android/data/com.marsinsanity.notcat/files/Desktop/Concat/Untitled project/concat.json
+55bccdb65483e4e1f3a01c1273ee70bc1f4489a5280c214301dd0f7f519e0092  /storage/emulated/0/Android/data/com.marsinsanity.notcat/files/Desktop/Concat/Untitled project 2/concat.json
+1f113010b9284e0060b6ae6bf1a886ac562d2278cb9382e7a36c2679c653f530  /storage/emulated/0/Android/data/com.marsinsanity.notcat/files/Desktop/Concat/Untitled project 2/project.concat
+=== final project directories ===
+Untitled project
+Untitled project 2
+Untitled project 3
+Untitled project 4

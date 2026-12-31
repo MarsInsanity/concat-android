@@ -1,0 +1,21 @@
+diff --git a/src/crates/concat/src/lib.rs b/src/crates/concat/src/lib.rs
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -3856,7 +3856,7 @@
+     // The log's last line: a run that got here ended in order, whatever
+     // its code, and the next run reads the lack of this line as a crash.
+     concat_host::logs::end();
+-    #[cfg(any(target_os = "linux", target_os = "macos"))]
++    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+     {
+         use std::io::Write;
+         let _ = std::io::stdout().flush();
+@@ -3865,7 +3865,7 @@
+         // this one's is touched after it.
+         unsafe { libc::_exit(code) }
+     }
+-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
++    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android")))]
+     std::process::exit(code);
+ }
+ 

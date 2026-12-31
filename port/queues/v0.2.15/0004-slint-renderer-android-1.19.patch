@@ -1,0 +1,35 @@
+diff --git a/src/patches/i-slint-renderer-skia/lib.rs b/src/patches/i-slint-renderer-skia/lib.rs
+--- a/src/patches/i-slint-renderer-skia/lib.rs
++++ b/src/patches/i-slint-renderer-skia/lib.rs
+@@ -257,6 +257,7 @@
+     display_handle: Arc<dyn raw_window_handle::HasDisplayHandle + Sync + Send>,
+     size: PhysicalWindowSize,
+     requested_graphics_api: Option<RequestedGraphicsAPI>,
++    transparent: bool,
+ ) -> Result<Box<dyn Surface>, PlatformError> {
+     // Concat's safe start: the last launch of this build died while
+     // starting, so Vulkan is not tried at all. A driver that crashes on its
+@@ -269,6 +270,7 @@
+             display_handle,
+             size,
+             requested_graphics_api,
++            transparent,
+         );
+     }
+     let wgpu = match surface_factory::<wgpu_30_surface::WGPUSurface>(
+@@ -277,6 +279,7 @@
+         display_handle.clone(),
+         size,
+         requested_graphics_api.clone(),
++        transparent,
+     ) {
+         Ok(surface) => return Ok(surface),
+         Err(error) => error,
+@@ -290,6 +293,7 @@
+         display_handle,
+         size,
+         requested_graphics_api,
++        transparent,
+     )
+     .map_err(|opengl| {
+         format!("Could not initialize any Skia surface. Tried wgpu: {wgpu}, opengl: {opengl}")

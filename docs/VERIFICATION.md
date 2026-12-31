@@ -334,3 +334,35 @@ x86_64. Physical-device validation is the remaining runtime gap.
 - Installation or runtime behavior on a physical arm64 device.
 - Real GPU rendering performance; the emulator used software SwiftShader.
 - Every editor feature, large projects, or thermal/battery behavior.
+
+## Current minimal v0.2.15 backport (2026-12-30)
+
+The historical gaps above describe the earlier v0.2.12 artifacts, not the
+current Notcat package. The active v0.2.15 evidence is preserved in
+[verification/v0.2.15/README.md](verification/v0.2.15/README.md). It covers the
+eleven-patch minimal backport and the digest of every queued patch plus
+`toolchain.lock`; it does not claim parity with every historical SAF/storage,
+phone-shell, or gesture patch.
+
+Generation 8 passed strict static verification for both development-signed
+APKs. On the physical Xiaomi `25097RP43C` tablet, the installed arm64 APK's
+hash matched that candidate and the rendered desktop Slint workspace completed
+a fresh Create, asynchronous Import, one-clip timeline insertion, explicit
+Save, cold-launch persistence check, real H.264/AAC export, independent full
+decode, and isolated clean Back test. The original `app.concat.editor` package
+and its original project hashes remained unchanged. Generation 7 was rejected
+when its separate `app_process64` export helper aborted; it is not the
+candidate documented here.
+
+The final-21 offline automation evidence includes all seven failure-injection
+suites, shell syntax checks, real clean-worktree/source verification, and
+`upstream`/`ci`/`tag` pin checks. An unreviewed patch or toolchain edit fails
+before the queue toolchain is sourced or lock fields are written. Planner and
+publisher race fixtures cover untagged and newer drafts, stale tag pushes,
+global revision revalidation before shared mutations/finalization, and cleanup
+when GitHub applies finalization but the client reports an error. A confirmed
+newer revision forces the older release back to draft; ordering-query
+uncertainty produces a critical manual-intervention warning. These local
+records do not by themselves prove a private-signed GitHub Actions release;
+publication requires the downloaded-asset, immutable-tag, signature, checksum,
+`Notcat-Verified`, and `Notcat-Assets` checks enforced by the release workflow.

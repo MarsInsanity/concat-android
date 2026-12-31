@@ -1,0 +1,53 @@
+diff --git a/src/crates/concat/src/host.rs b/src/crates/concat/src/host.rs
+index 56cbe10..7fd992e 100644
+--- a/src/crates/concat/src/host.rs
++++ b/src/crates/concat/src/host.rs
+@@ -664,21 +664,38 @@ pub fn after_dialog<T: Send + 'static>(
+     });
+ }
+ 
+-/// [`after_dialog`] for files: the dialog is asked on a turn of its own
+-/// with the studio unborrowed. `then` is not called for a dialog dismissed
+-/// with nothing chosen. `filter` names a family and its extensions.
++/// [`after_dialog`] for files on the desktop: the dialog is asked on a turn
++/// of its own with the studio unborrowed. Android's system picker answers
++/// later on its own thread, so its callback hops back to the window's event
++/// loop before borrowing the studio. `then` is not called for a dialog
++/// dismissed with nothing chosen. `filter` names a family and its extensions.
+ pub fn pick_files_then(
+     title: String,
+     filter: Option<(String, &'static [&'static str])>,
+     then: impl FnOnce(&mut Studio, &App, &Models, Vec<std::path::PathBuf>) + Send + 'static,
+ ) {
+-    after_dialog(
+-        move || {
+-            let filter = filter.as_ref().map(|(name, list)| (name.as_str(), *list));
+-            crate::platform::pick_files(&title, filter)
+-        },
+-        then,
+-    );
++    #[cfg(target_os = "android")]
++    {
++        let filter = filter.as_ref().map(|(name, list)| (name.as_str(), *list));
++        crate::platform::pick_files_async(&title, filter, move |paths| {
++            if paths.is_empty() {
++                return;
++            }
++            on_ui_gated(None, move |studio, app, models| {
++                then(studio, app, models, paths);
++            });
++        });
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        after_dialog(
++            move || {
++                let filter = filter.as_ref().map(|(name, list)| (name.as_str(), *list));
++                crate::platform::pick_files(&title, filter)
++            },
++            then,
++        );
++    }
+ }
+ 
+ fn on_ui_gated(epoch: Option<u64>, body: impl FnOnce(&mut Studio, &App, &Models) + Send + 'static) {

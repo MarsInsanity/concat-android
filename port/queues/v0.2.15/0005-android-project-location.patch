@@ -1,0 +1,19 @@
+diff --git a/src/crates/concat/src/panes/start.rs b/src/crates/concat/src/panes/start.rs
+--- a/src/crates/concat/src/panes/start.rs
++++ b/src/crates/concat/src/panes/start.rs
+@@ -225,8 +225,14 @@
+ }
+ 
+ /// Where a new project goes unless told otherwise; see [`location_on`].
++/// Android has no desktop folder; use the app home just as the previous
++/// Slint Android shell did, while desktop keeps the system's known folder.
+ fn default_location() -> String {
+-    location_on(dirs::desktop_dir(), home_folder)
++    #[cfg(not(target_os = "android"))]
++    let desktop = dirs::desktop_dir();
++    #[cfg(target_os = "android")]
++    let desktop = None;
++    location_on(desktop, home_folder)
+ }
+ 
+ /// Where a new project goes: a Concat folder on the desktop. The desktop

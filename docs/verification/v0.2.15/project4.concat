@@ -1,0 +1,19 @@
+{"concat-project":1,
+"mint":{"0":7},
+"view":{"showing":"tl1","tabs":["tl1"]},
+"media":{
+  "m6":{"path":"/storage/emulated/0/Android/data/com.marsinsanity.notcat/files/Imported/notcat-smoke (2).mov","name":"notcat-smoke (2).mov","length":1411200000,"rate":{"num":10,"den":1},"size":{"width":32,"height":32},"has_sound":true,"streams":[{"index":1,"channels":1,"sample_rate":8000,"codec":"pcm_u8"}],"video_codec":"h264","audio_codec":"pcm_u8"}
+},
+"sequences":{
+  "tl1":{"name":"Timeline 1","frame":{"width":1920,"height":1080,"rate":{"num":24,"den":1}}}
+},
+"lanes":{
+  "t2":{"sequence":"tl1","order":"i"},
+  "t3":{"sequence":"tl1","order":"r"},
+  "t4":{"sequence":"tl1","order":"v"},
+  "t5":{"sequence":"tl1","order":"x"}
+},
+"items":{
+  "c7":{"lane":"t2","start":0,"len":1411200000,"content":{"media":{"media":"m6"}},"name":"notcat-smoke (2).mov"}
+}
+}

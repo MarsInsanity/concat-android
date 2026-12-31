@@ -12,8 +12,11 @@ on:
 permissions:
   contents: read
 
+# Serialize every push/scheduled publish-capable run. In particular, the
+# provenance push to main and the tag event created by a release must not race
+# the publisher which created them. Pull requests remain independent.
 concurrency:
-  group: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'android-upstream' || github.run_id }}
+  group: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') && 'android-release' || github.run_id }}
   cancel-in-progress: false
 
 defaults:
@@ -38,8 +41,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Test workflow scripts
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        run: bash scripts/test-plan-android.sh && bash scripts/test-publish-android.sh
+        run: |
+          for script in scripts/*.sh; do bash -n "$script"; done
+          bash scripts/test-native-link-check.sh
+          bash scripts/test-native-payload-check.sh
+          bash scripts/test-verify-source.sh
+          bash scripts/test-verify-apk.sh
+          bash scripts/test-plan-android.sh
+          bash scripts/test-pin-upstream.sh
+          bash scripts/test-publish-android.sh
       - id: plan
         name: Plan
         env:
@@ -63,23 +73,7 @@ jobs:
           MODE: ${{ needs.plan.outputs.mode }}
           VERSION: ${{ needs.plan.outputs.version }}
           UPSTREAM_SHA: ${{ needs.plan.outputs.sha }}
-        run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if [ "$MODE" = upstream ]; then
-            sed -i -E "s/^UPSTREAM_COMMIT=.*/UPSTREAM_COMMIT=$UPSTREAM_SHA/" port/upstream.lock
-            sed -i -E "s/^CONCAT_VERSION=.*/CONCAT_VERSION=$VERSION/" port/upstream.lock
-            sed -i -E "s/^UPSTREAM_DESCRIBE=.*/UPSTREAM_DESCRIBE=v$VERSION/" port/upstream.lock
-            grep -qx "UPSTREAM_COMMIT=$UPSTREAM_SHA" port/upstream.lock
-            grep -qx "CONCAT_VERSION=$VERSION" port/upstream.lock
-            grep -qx "UPSTREAM_DESCRIBE=v$VERSION" port/upstream.lock
-          elif [ "$MODE" = tag ] || [ "$MODE" = ci ]; then
-            grep -qx "UPSTREAM_COMMIT=$UPSTREAM_SHA" port/upstream.lock
-            grep -qx "CONCAT_VERSION=$VERSION" port/upstream.lock
-          else
-            echo "error: unexpected mode: $MODE" >&2
-            exit 1
-          fi
+        run: bash scripts/pin-upstream.sh
       - name: Install pinned Android SDK pieces
         run: |
           source port/upstream.lock
@@ -99,8 +93,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
+            .cache/target
             .cache/upstream/src/vendor/ffmpeg
-          key: android-${{ matrix.abi }}-${{ hashFiles('port/upstream.lock', 'patches/**', 'scripts/fetch-upstream.sh') }}
+            .cache/upstream/src/vendor/android
+          key: android-${{ matrix.abi }}-${{ hashFiles('port/upstream.lock', 'port/queues/**', 'patches/**', 'scripts/fetch-upstream.sh', 'scripts/pin-upstream.sh', 'scripts/build-android.sh', 'scripts/android-common.sh') }}
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -118,6 +114,15 @@ jobs:
           CARGO_APK_RELEASE_KEYSTORE: ${{ github.workspace }}/keys/concat-dev.keystore
           CARGO_APK_RELEASE_KEYSTORE_PASSWORD: concat
         run: bash scripts/build-android.sh --skip-fetch --target "${{ matrix.abi }}"
+      - name: Verify APK identity and native launcher
+        run: |
+          source port/upstream.lock
+          case "${{ matrix.abi }}" in
+            arm64) abi=arm64-v8a ;;
+            x86_64) abi=x86_64 ;;
+            *) echo "unexpected ABI matrix value" >&2; exit 1 ;;
+          esac
+          bash scripts/verify-apk.sh "dist/Notcat-${CONCAT_VERSION}-${abi}.apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: apk-${{ matrix.abi }}
@@ -125,10 +130,10 @@ jobs:
           if-no-files-found: error
 
   report-failure:
-    needs: [plan, build]
+    needs: [plan, build, publish]
     if: >-
       always() &&
-      needs.build.result == 'failure' &&
+      (needs.build.result == 'failure' || needs.publish.result == 'failure') &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main' &&
       needs.plan.outputs.mode == 'upstream'
@@ -141,14 +146,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           UPSTREAM_SHA: ${{ needs.plan.outputs.sha }}
+          PORT_SHA: ${{ needs.plan.outputs.port }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PORT_SHA" =~ ^[0-9a-f]{40}$ ]]
           title="Port Concat v$VERSION to Notcat"
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          body="$(printf 'Upstream build failed for Concat v%s at %s.\n\nPort-SHA: %s\nUpstream-SHA: %s\nRun: %s' "$VERSION" "$UPSTREAM_SHA" "$PORT_SHA" "$UPSTREAM_SHA" "$RUN_URL")"
           if [ -z "$existing" ]; then
-            body="$(printf 'Upstream build failed for Concat v%s at %s.\n\nRun: %s' "$VERSION" "$UPSTREAM_SHA" "$RUN_URL")"
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
           fi
 
@@ -175,49 +182,21 @@ jobs:
           MODE: ${{ needs.plan.outputs.mode }}
           VERSION: ${{ needs.plan.outputs.version }}
           UPSTREAM_SHA: ${{ needs.plan.outputs.sha }}
-        run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if [ "$MODE" = upstream ]; then
-            sed -i -E "s/^UPSTREAM_COMMIT=.*/UPSTREAM_COMMIT=$UPSTREAM_SHA/" port/upstream.lock
-            sed -i -E "s/^CONCAT_VERSION=.*/CONCAT_VERSION=$VERSION/" port/upstream.lock
-            sed -i -E "s/^UPSTREAM_DESCRIBE=.*/UPSTREAM_DESCRIBE=v$VERSION/" port/upstream.lock
-            grep -qx "UPSTREAM_COMMIT=$UPSTREAM_SHA" port/upstream.lock
-            grep -qx "CONCAT_VERSION=$VERSION" port/upstream.lock
-            grep -qx "UPSTREAM_DESCRIBE=v$VERSION" port/upstream.lock
-          elif [ "$MODE" = tag ]; then
-            grep -qx "UPSTREAM_COMMIT=$UPSTREAM_SHA" port/upstream.lock
-            grep -qx "CONCAT_VERSION=$VERSION" port/upstream.lock
-          else
-            echo "error: unexpected mode: $MODE" >&2
-            exit 1
-          fi
+        run: bash scripts/pin-upstream.sh
       - name: Install Android build-tools
         run: |
+          source port/upstream.lock
           export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           sdkmanager="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
           yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" "build-tools;$ANDROID_BUILD_TOOLS"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: apk-*
           path: dist
           merge-multiple: true
-      - name: Check for existing release tag
-        id: tag_check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MODE: ${{ needs.plan.outputs.mode }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          if [ "$MODE" = upstream ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Publish release
-        if: steps.tag_check.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ needs.plan.outputs.mode }}

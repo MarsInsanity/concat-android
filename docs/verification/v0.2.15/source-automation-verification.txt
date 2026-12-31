@@ -1,0 +1,124 @@
+=== reviewed queue digest ===
+$ bash scripts/queue-digest.sh port/queues/v0.2.15
+556ab174c87f59a55dc3d3504213a6482a080076f68e688c903f3dec6b54fced
+
+=== real source and pin checks: Git Bash final-21 ===
+== real verify-source: Git Bash final-21 ==
+Patch queue digest verified: 556ab174c87f59a55dc3d3504213a6482a080076f68e688c903f3dec6b54fced
+Source verified at /d/Documents/DeepseekHarness/Concat-Android/.cache/fetch-v015/src (Concat 0.2.15, commit 00d2365, queue port/queues/v0.2.15, 11 patches, desktop Slint markers).
+== real pin mode: upstream ==
+Pinned Concat 0.2.15 at 00d2365aeb0efbd77ac02a5229e46b8ea7546773 with queue port/queues/v0.2.15
+PASS: upstream left port/upstream.lock byte-identical (e40a1ddd7d046351ce5257411aca7764cd1e2157c914caa72c74801b7413d836)
+== real pin mode: ci ==
+Pinned Concat 0.2.15 at 00d2365aeb0efbd77ac02a5229e46b8ea7546773 with queue port/queues/v0.2.15
+PASS: ci left port/upstream.lock byte-identical (e40a1ddd7d046351ce5257411aca7764cd1e2157c914caa72c74801b7413d836)
+== real pin mode: tag ==
+Pinned Concat 0.2.15 at 00d2365aeb0efbd77ac02a5229e46b8ea7546773 with queue port/queues/v0.2.15
+PASS: tag left port/upstream.lock byte-identical (e40a1ddd7d046351ce5257411aca7764cd1e2157c914caa72c74801b7413d836)
+PASS: real Git Bash final-21 source and pin checks
+
+=== real source and pin checks: WSL final-21 ===
+== real verify-source: WSL final-21 ==
+Patch queue digest verified: 556ab174c87f59a55dc3d3504213a6482a080076f68e688c903f3dec6b54fced
+Source verified at /mnt/d/Documents/DeepseekHarness/Concat-Android/.cache/fetch-v015/src (Concat 0.2.15, commit 00d2365, queue port/queues/v0.2.15, 11 patches, desktop Slint markers).
+== real pin mode: upstream ==
+Pinned Concat 0.2.15 at 00d2365aeb0efbd77ac02a5229e46b8ea7546773 with queue port/queues/v0.2.15
+PASS: upstream left port/upstream.lock byte-identical (e40a1ddd7d046351ce5257411aca7764cd1e2157c914caa72c74801b7413d836)
+== real pin mode: ci ==
+Pinned Concat 0.2.15 at 00d2365aeb0efbd77ac02a5229e46b8ea7546773 with queue port/queues/v0.2.15
+PASS: ci left port/upstream.lock byte-identical (e40a1ddd7d046351ce5257411aca7764cd1e2157c914caa72c74801b7413d836)
+== real pin mode: tag ==
+Pinned Concat 0.2.15 at 00d2365aeb0efbd77ac02a5229e46b8ea7546773 with queue port/queues/v0.2.15
+PASS: tag left port/upstream.lock byte-identical (e40a1ddd7d046351ce5257411aca7764cd1e2157c914caa72c74801b7413d836)
+PASS: real WSL final-21 source and pin checks
+
+=== automation suites final 21: gitbash (rc 0) ===
+SYNTAX PASS scripts/android-common.sh
+SYNTAX PASS scripts/build-android.sh
+SYNTAX PASS scripts/fetch-upstream.sh
+SYNTAX PASS scripts/make-dev-keystore.sh
+SYNTAX PASS scripts/native-link-check.sh
+SYNTAX PASS scripts/native-payload-check.sh
+SYNTAX PASS scripts/pin-upstream.sh
+SYNTAX PASS scripts/plan-android.sh
+SYNTAX PASS scripts/publish-android.sh
+SYNTAX PASS scripts/queue-digest.sh
+SYNTAX PASS scripts/smoke-test.sh
+SYNTAX PASS scripts/test-native-link-check.sh
+SYNTAX PASS scripts/test-native-payload-check.sh
+SYNTAX PASS scripts/test-pin-upstream.sh
+SYNTAX PASS scripts/test-plan-android.sh
+SYNTAX PASS scripts/test-publish-android.sh
+SYNTAX PASS scripts/test-verify-apk.sh
+SYNTAX PASS scripts/test-verify-source.sh
+SYNTAX PASS scripts/verify-apk.sh
+SYNTAX PASS scripts/verify-source.sh
+=== scripts/test-native-link-check.sh ===
+PASS scripts/test-native-link-check.sh
+=== scripts/test-native-payload-check.sh ===
+PASS scripts/test-native-payload-check.sh
+=== scripts/test-verify-source.sh ===
+PASS scripts/test-verify-source.sh
+=== scripts/test-verify-apk.sh ===
+PASS scripts/test-verify-apk.sh
+=== scripts/test-plan-android.sh ===
+PASS scripts/test-plan-android.sh
+=== scripts/test-pin-upstream.sh ===
+PASS scripts/test-pin-upstream.sh
+=== scripts/test-publish-android.sh ===
+PASS scripts/test-publish-android.sh
+PASS git diff --check
+
+=== automation suites final 21: wsl (rc 0) ===
+SYNTAX PASS scripts/android-common.sh
+SYNTAX PASS scripts/build-android.sh
+SYNTAX PASS scripts/fetch-upstream.sh
+SYNTAX PASS scripts/make-dev-keystore.sh
+SYNTAX PASS scripts/native-link-check.sh
+SYNTAX PASS scripts/native-payload-check.sh
+SYNTAX PASS scripts/pin-upstream.sh
+SYNTAX PASS scripts/plan-android.sh
+SYNTAX PASS scripts/publish-android.sh
+SYNTAX PASS scripts/queue-digest.sh
+SYNTAX PASS scripts/smoke-test.sh
+SYNTAX PASS scripts/test-native-link-check.sh
+SYNTAX PASS scripts/test-native-payload-check.sh
+SYNTAX PASS scripts/test-pin-upstream.sh
+SYNTAX PASS scripts/test-plan-android.sh
+SYNTAX PASS scripts/test-publish-android.sh
+SYNTAX PASS scripts/test-verify-apk.sh
+SYNTAX PASS scripts/test-verify-source.sh
+SYNTAX PASS scripts/verify-apk.sh
+SYNTAX PASS scripts/verify-source.sh
+=== scripts/test-native-link-check.sh ===
+PASS scripts/test-native-link-check.sh
+=== scripts/test-native-payload-check.sh ===
+PASS scripts/test-native-payload-check.sh
+=== scripts/test-verify-source.sh ===
+PASS scripts/test-verify-source.sh
+=== scripts/test-verify-apk.sh ===
+PASS scripts/test-verify-apk.sh
+=== scripts/test-plan-android.sh ===
+PASS scripts/test-plan-android.sh
+=== scripts/test-pin-upstream.sh ===
+PASS scripts/test-pin-upstream.sh
+=== scripts/test-publish-android.sh ===
+PASS scripts/test-publish-android.sh
+PASS git diff --check
+
+=== fail-closed toolchain regression ===
+PASS on Git Bash and WSL in scripts/test-pin-upstream.sh and scripts/test-verify-source.sh.
+scripts/test-pin-upstream.sh:61-87 requires digest mismatch, byte-identical port/upstream.lock, no toolchain side-effect marker, and separate reviewed-digest RUST_TOOLCHAIN value validation.
+scripts/test-verify-source.sh:219-223 requires an unreviewed toolchain edit to fail with patch queue digest mismatch.
+
+=== draft ordering and publisher race regressions ===
+PASS on Git Bash and WSL in final-21.
+scripts/test-plan-android.sh:325-371 covers tagged-draft resume, untagged stable/prerelease drafts, older-tagged/newer-untagged mixtures, stale tag pushes, and newest-tag preservation.
+scripts/test-publish-android.sh:461-574 covers untagged-draft no-mutation, visible-newer and query-failure aborts, upload/final-edit race injection, applied-finalization plus client error, forced rollback, and critical ordering uncertainty.
+
+=== live pre-commit planner (old HEAD expected before authorized commit) ===
+mode=upstream
+version=0.2.15
+sha=00d2365aeb0efbd77ac02a5229e46b8ea7546773
+tag=v0.2.15-android.1
+port=ac30bc1cadf3bd76c5e0cb15e1d5b7671bd7ec3d

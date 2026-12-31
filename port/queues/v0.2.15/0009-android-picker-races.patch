@@ -1,0 +1,68 @@
+diff --git a/src/crates/concat/src/host.rs b/src/crates/concat/src/host.rs
+--- a/src/crates/concat/src/host.rs
++++ b/src/crates/concat/src/host.rs
+@@ -676,12 +676,15 @@
+ ) {
+     #[cfg(target_os = "android")]
+     {
++        // Java copies the selection before answering. Deliver it only to the
++        // project which asked, never to a project opened while that copy ran.
++        let epoch = project_epoch();
+         let filter = filter.as_ref().map(|(name, list)| (name.as_str(), *list));
+         crate::platform::pick_files_async(&title, filter, move |paths| {
+             if paths.is_empty() {
+                 return;
+             }
+-            on_ui_gated(None, move |studio, app, models| {
++            on_ui_gated(Some(epoch), move |studio, app, models| {
+                 then(studio, app, models, paths);
+             });
+         });
+diff --git a/src/crates/concat-android/src/lib.rs b/src/crates/concat-android/src/lib.rs
+--- a/src/crates/concat-android/src/lib.rs
++++ b/src/crates/concat-android/src/lib.rs
+@@ -214,22 +214,34 @@
+ 
+     type Picked = Box<dyn FnOnce(Vec<PathBuf>) + Send>;
+ 
+-    /// The pick in flight, waiting for Java to answer.
++    /// The pick in flight, waiting for Java to answer. A second request is
++    /// cancelled rather than replacing this callback: an older Java answer
++    /// must never be able to consume a newer request's continuation.
+     static PENDING: Mutex<Option<Picked>> = Mutex::new(None);
+ 
+     /// Hands the window's crate a picker that runs on this activity.
+     pub fn install(app: &AndroidApp) {
+         let app = app.clone();
+         concat::install_file_picker(Box::new(move |kinds, on_picked| {
+-            let previous = PENDING
+-                .lock()
+-                .map(|mut slot| slot.replace(on_picked))
+-                .ok()
+-                .flatten();
+-            if let Some(previous) = previous {
+-                // A pick was already up; the one that asked first is told
+-                // it got nothing rather than left waiting for ever.
+-                previous(Vec::new());
++            match PENDING.lock() {
++                Ok(mut slot) => {
++                    if slot.is_some() {
++                        drop(slot);
++                        log::warn!(
++                            "import: another system picker is already open; cancelling the new request"
++                        );
++                        on_picked(Vec::new());
++                        return;
++                    }
++                    *slot = Some(on_picked);
++                }
++                Err(_) => {
++                    log::error!(
++                        "import: the system picker callback lock is poisoned; nothing was picked"
++                    );
++                    on_picked(Vec::new());
++                    return;
++                }
+             }
+             if let Err(error) = pick(&app, &kinds) {
+                 log::error!(

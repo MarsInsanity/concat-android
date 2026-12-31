@@ -7,25 +7,28 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/android-common.sh"
 
 usage() {
   cat <<'EOF'
-usage: scripts/smoke-test.sh [--export] [--wait SECONDS] [APK]
+usage: scripts/smoke-test.sh [--export] [--no-install] [--wait SECONDS] [APK]
 
-Without --export: installs the APK, launches it, and checks that the native
+Without --export: installs the APK unless --no-install is given, launches it, and checks that the native
 window stays in front without fatal log lines.
 
 With --export: also pushes upstream's picture-starts-late.mov fixture as
 smoke-export.mov, lets the smoke build import it, export a 1080p H.264 MP4,
 and exits. Requires an x86_64 APK built with --smoke.
 
-Default APK: dist/Notcat-0.2.12-x86_64-smoke.apk
+Default APK: dist/Notcat-<version>-x86_64-smoke.apk
+--no-install launches the already installed package without replacing its data.
 Requires an adb-visible device and an existing upstream checkout (.cache/upstream).
 EOF
 }
 
 do_export=0
+no_install=0
 wait_secs=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --export) do_export=1; shift ;;
+    --no-install) no_install=1; shift ;;
     --wait)
       [ "$#" -ge 2 ] || die "--wait needs a value"
       wait_secs="$2"
@@ -43,7 +46,10 @@ apk="$(cd "$(dirname "$apk")" && pwd)/$(basename "$apk")"
 [ -d "$UPSTREAM_DIR/src" ] || die "no upstream checkout at $UPSTREAM_DIR; run scripts/fetch-upstream.sh"
 command -v adb >/dev/null 2>&1 || die "adb not found; install Android platform-tools"
 
-args=(scripts/ci/smoke-android.sh --out "$PORT_ROOT/.cache/smoke-x86_64")
+args=(scripts/ci/smoke-android.sh --package com.marsinsanity.notcat --out "$PORT_ROOT/.cache/smoke-x86_64")
+if [ "$no_install" -eq 1 ]; then
+  args+=(--no-install)
+fi
 if [ "$do_export" -eq 1 ]; then
   args+=(--export "$UPSTREAM_DIR/src/crates/concat-media/fixtures/picture-starts-late.mov" --wait "${wait_secs:-360}")
 else

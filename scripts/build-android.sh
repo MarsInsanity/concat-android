@@ -13,7 +13,7 @@ Options:
   --target arm64|x86_64|both   ABI to build (default: arm64)
   --smoke                      Add the x86_64 smoke-test export feature (x86_64 only)
   --rebuild-deps               Rebuild FFmpeg even when its archives are already cached
-  --skip-fetch                 Use the existing .cache/upstream checkout without resetting it
+  --skip-fetch                 Verify and use the existing checkout without resetting it
   -h, --help                   Show this help
 
 Environment overrides:
@@ -21,12 +21,13 @@ Environment overrides:
   CONCAT_UPSTREAM_DIR          Upstream checkout (default: <cache>/upstream)
   CARGO_TARGET_DIR             Cargo output (default: <cache>/target)
   ANDROID_HOME                 Android SDK root (default: ~/Android/Sdk)
-  ANDROID_NDK_HOME             NDK root (default: SDK NDK 27.2.12479018, else newest)
+  ANDROID_NDK_HOME             NDK root (default: exact pinned SDK NDK; no newest-version fallback)
   CARGO_APK_RELEASE_KEYSTORE   Signing keystore (default: keys/concat-dev.keystore)
   CARGO_APK_RELEASE_KEYSTORE_PASSWORD
                                Keystore password (default: concat)
 
-Outputs go to dist/Notcat-0.2.12-<abi>[-smoke].apk plus dist/SHA256SUMS.
+Outputs go to dist/Notcat-<upstream-version>-<abi>[-smoke].apk plus dist/SHA256SUMS.
+SHA256SUMS contains only the APKs built by this invocation.
 EOF
 }
 
@@ -82,13 +83,17 @@ done
 
 if [ "$skip_fetch" -eq 0 ]; then
   bash "$PORT_ROOT/scripts/fetch-upstream.sh"
-elif [ ! -d "$UPSTREAM_DIR/src" ]; then
-  die "--skip-fetch needs an existing checkout at $UPSTREAM_DIR"
+else
+  [ -d "$UPSTREAM_DIR/src" ] \
+    || die "--skip-fetch needs an existing checkout at $UPSTREAM_DIR"
+  CONCAT_UPSTREAM_DIR="$UPSTREAM_DIR" CONCAT_PORT_CACHE="$PORT_CACHE" \
+    bash "$PORT_ROOT/scripts/verify-source.sh"
 fi
 
 SOURCE="$UPSTREAM_DIR/src"
 cd "$SOURCE"
 
+built_apks=()
 build_one() {
   local triple="$1" abi="$2" label="$3"
   cd "$SOURCE"
@@ -116,23 +121,24 @@ build_one() {
   if [ "$smoke" -eq 1 ]; then
     cargo_args+=(--features smoke)
   fi
+  # cargo-apk 0.10.0 writes one final path, shared by target triples. Remove
+  # only its generated outputs first so a failed or stale build can never be
+  # packaged as this target's result.
+  local apk="$CARGO_TARGET_DIR/release/apk/Concat.apk"
+  rm -f -- "$apk" "$apk.idsig" "$CARGO_TARGET_DIR/release/apk/Concat-unaligned.apk"
   echo "=== Building concat-android for $triple with Rust $RUST_TOOLCHAIN ==="
   echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
   cargo "+$RUST_TOOLCHAIN" "${cargo_args[@]}"
 
-  local apk="" candidate=""
-  while IFS= read -r -d '' candidate; do
-    if [ -z "$apk" ] || [ "$candidate" -nt "$apk" ]; then
-      apk="$candidate"
-    fi
-  done < <(find "$CARGO_TARGET_DIR" -type f -path '*/release/apk/Concat.apk' -print0)
-  [ -n "$apk" ] && [ -f "$apk" ] || die "cargo-apk finished without producing Concat.apk under $CARGO_TARGET_DIR"
+  [ -f "$apk" ] && [ -s "$apk" ] \
+    || die "cargo-apk finished without producing $apk"
 
   local suffix=""
   [ "$smoke" -eq 1 ] && suffix="-smoke"
   local name="Notcat-${CONCAT_VERSION}-${label}${suffix}.apk"
   mkdir -p "$PORT_ROOT/dist"
   install -m 0644 "$apk" "$PORT_ROOT/dist/$name"
+  built_apks+=("$name")
   echo "Built dist/$name"
   sha256_file "$PORT_ROOT/dist/$name"
 }
@@ -146,10 +152,8 @@ done
 
 (
   cd "$PORT_ROOT/dist"
-  shopt -s nullglob
-  apks=(*.apk)
-  [ "${#apks[@]}" -gt 0 ] || exit 0
-  for apk in "${apks[@]}"; do
+  [ "${#built_apks[@]}" -gt 0 ] || die "no APKs were built"
+  for apk in "${built_apks[@]}"; do
     sha256_file "$apk"
   done | sort -k 2 > SHA256SUMS
 )

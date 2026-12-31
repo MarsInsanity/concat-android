@@ -1,0 +1,30 @@
+--- a/src/crates/concat/src/lib.rs
++++ b/src/crates/concat/src/lib.rs
+@@ -667,7 +667,11 @@
+     // it - the encoders are asked here.
+     host::spawn_long(
+         || {
+-            if let Ok(program) = std::env::current_exe()
++            // Android's NativeActivity current_exe is app_process64. Execing
++            // it aborts before main while changing dalvik-cache ownership, so
++            // ask here on this worker rather than spawning that helper.
++            if !cfg!(target_os = "android")
++                && let Ok(program) = std::env::current_exe()
+                 && let Err(why) =
+                     concat_media::encode::apart::ask(&program, &[concat_media::encode::apart::FLAG])
+             {
+--- a/src/crates/concat/src/panes/export.rs
++++ b/src/crates/concat/src/panes/export.rs
+@@ -569,7 +569,11 @@
+                 // titles are painted there too. Where no helper starts - a
+                 // sandbox that forbids it - or when CONCAT_EXPORT_IN_PROCESS
+                 // is set, the export runs here.
+-                if std::env::var_os("CONCAT_EXPORT_IN_PROCESS").is_none()
++                // Android cannot exec its app_process64 current_exe as a
++                // worker: it aborts before main on dalvik-cache ownership.
++                // Use the in-process export below; desktop keeps isolation.
++                if !cfg!(target_os = "android")
++                    && std::env::var_os("CONCAT_EXPORT_IN_PROCESS").is_none()
+                     && let Ok(program) = std::env::current_exe()
+                 {
+                     let apart = concat_host::export_apart::Order::new(

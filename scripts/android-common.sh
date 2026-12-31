@@ -13,20 +13,20 @@ export CARGO_TARGET_DIR
 
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  if [ -d "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" ]; then
-    ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-  else
-    ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
-  fi
+  ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
 fi
-if [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
-  echo "error: no Android NDK found. Install NDK $ANDROID_NDK_VERSION under $ANDROID_HOME/ndk or set ANDROID_NDK_HOME." >&2
+if [ "${CONCAT_SKIP_NDK_CHECK:-0}" != 1 ] && [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
+  echo "error: pinned Android NDK $ANDROID_NDK_VERSION was not found at ${ANDROID_NDK_HOME:-}. Install that exact version or set ANDROID_NDK_HOME explicitly; other installed NDKs are not substitutes." >&2
   exit 1
 fi
 export ANDROID_NDK_HOME
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 export ANDROID_NDK="$ANDROID_NDK_HOME"
 export ANDROID_HOME
+export ANDROID_MIN_SDK
+export ANDROID_COMPILE_SDK
+export ANDROID_BUILD_TOOLS
+export ANDROID_BUILD_TOOLS_VERSION="$ANDROID_BUILD_TOOLS"
 
 export PATH="$HOME/.cargo/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-$RUST_TOOLCHAIN}"
